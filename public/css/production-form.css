@@ -1,4 +1,13 @@
 /* Production worksheet: explicit rows, scoped to this dialog. */
+#structuredScheduleModal .structured-floating-results {
+  position:fixed;inset:auto;margin:0;box-sizing:border-box;
+  z-index:4000;overflow:auto;overscroll-behavior:contain;
+  padding:0;background:#fff;color:#26364b;border:1px solid #c5d2e2;
+  border-radius:8px;box-shadow:0 12px 30px #20375530;
+  font:13px/1.6 'Microsoft YaHei UI','Microsoft YaHei',sans-serif;
+}
+#structuredScheduleModal .structured-floating-results::backdrop { background:transparent;pointer-events:none; }
+#structuredScheduleModal .structured-floating-results button { flex-shrink:0; }
 .schedule-lane { position:relative;min-height:52px;flex:none;overflow:visible; }
 .schedule-table .ov-cell:has(.schedule-lane) { overflow:visible;gap:0; }
 .schedule-table .timeline-block { position:absolute;left:0;top:0;z-index:3;box-sizing:border-box;max-width:none;margin:0;min-height:44px; display:flex;flex-direction:column; }

@@ -20,6 +20,7 @@ test('all browser scripts parse as JavaScript', () => {
     '/js/score-rules.js',
     '/js/schedule-domain.js',
     '/js/schedule-spans.js',
+    '/js/floating-results.js',
     '/js/structured-schedule.js?v=card-lines-20261123',
     '/js/schedule-core.js',
     '/js/management.js',
