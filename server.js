@@ -164,6 +164,8 @@ app.post('/api/video-evidence', express.raw({ type: 'application/octet-stream', 
     res.json({ ok: true, file: feishuLocalSync.saveEvidence(req.body, req.query.name) });
   } catch (error) { res.status(400).json({ ok: false, error: error.message }); }
 });
+const frontendHtml = require('./lib/frontend-assets').versionFrontendHtml(path.join(__dirname, 'public'));
+app.get(['/', '/index.html'], (req, res) => res.set('Cache-Control', 'no-store').type('html').send(frontendHtml));
 app.use(express.static(path.join(__dirname, 'public')));
 
 function nowIso() {
