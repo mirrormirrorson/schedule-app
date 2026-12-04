@@ -1,7 +1,7 @@
 // ========================= 启动 =========================
 // ========================= 3.0: 用户身份 & 审计历史 =========================
 let currentUser = null;
-const USER_KEY = 'schedule_user_v1';
+const USER_KEY = 'schedule_directory_user_v2';
 
 function userName() { return (currentUser && currentUser.name) || '匿名'; }
 
@@ -142,9 +142,26 @@ function logPersonAction(action, personName, scope = 'template', meta = {}) {
 }
 
 // ---- 用户身份 ----
+let dingTalkLoginRequired = false;
+async function initDingTalkLogin() {
+  const response = await fetch(`${API_BASE}/api/auth/session`, { cache: 'no-store' });
+  if (!response.ok) throw new Error('无法检查登录状态，请刷新重试');
+  const session = await response.json();
+  dingTalkLoginRequired = Boolean(session.required);
+  if (!dingTalkLoginRequired) return true;
+  currentUser = session.user || null;
+  if (currentUser) { renderGreeting(); return true; }
+  const overlay = document.createElement('div');
+  overlay.id = 'identityModal';
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#f4f7fb;display:grid;place-items:center';
+  const reason = new URLSearchParams(location.search).get('loginError');
+  overlay.innerHTML = `<div class="id-card" style="max-width:420px;background:white;padding:36px;border-radius:18px;box-shadow:0 16px 50px #17243b12"><div class="id-title">视频排班</div><p class="id-sub">请使用企业钉钉账号登录，排班操作将记录真实身份。</p><p style="color:#b45309">${reason === 'binding' ? '账号尚未完成绑定复核，请联系管理员。' : reason ? '授权未完成，请重试；若持续失败，请检查应用权限和回调地址。' : session.configured ? '' : '钉钉登录配置待完成，请联系管理员。'}</p><a class="btn btn-p" href="/auth/dingtalk/start">使用钉钉授权登录</a></div>`;
+  document.body.appendChild(overlay);
+  return false;
+}
 async function identifyUser(name) {
-  const res = await fetch(`${API_BASE}/api/user/identify`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name })
+  const res = await fetch(`${API_BASE}/api/user/select`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: name })
   });
   if (!res.ok) throw new Error('identify failed');
   const r = await res.json();
@@ -160,6 +177,10 @@ function renderGreeting() {
 
 // 点击问候栏弹出用户菜单（切换用户）
 function openUserMenu() {
+  if (dingTalkLoginRequired) {
+    if (confirm('退出当前钉钉登录？本地未提交的草稿会保留。')) fetch('/api/auth/logout', { method: 'POST' }).then(() => location.reload());
+    return;
+  }
   if (document.getElementById('userMenu')) { closeUserMenu(); return; }
   const g = document.getElementById('userGreeting');
   const rect = g.getBoundingClientRect();
@@ -185,6 +206,7 @@ function closeUserMenu() {
 }
 
 function showIdentityModal(forced = false) {
+  if (dingTalkLoginRequired) { location.href = '/auth/dingtalk/start'; return; }
   if (document.getElementById('identityModal')) return;
   const overlay = document.createElement('div');
   overlay.id = 'identityModal';
@@ -192,24 +214,42 @@ function showIdentityModal(forced = false) {
   overlay.innerHTML = `
     <div class="id-card">
       <div class="id-title">👋 欢迎使用视频排班</div>
-      <div class="id-sub">首次使用，请填写你的真实姓名，用于记录每一次排班修改（换设备输入同名将自动登录原身份）。</div>
-      <input id="identityNameInput" placeholder="请输入真实姓名" />
+      <div class="id-sub">搜索并选择你在运营一部通讯录中的姓名。新排班单默认以你作为对接人，可自行更换。此操作不是钉钉授权登录。</div>
+      <input id="identityNameInput" placeholder="输入姓名搜索，点击结果选择" autocomplete="off" />
+      <div id="identitySearchResults" role="listbox" aria-label="通讯录姓名"></div>
       <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px;">
-        <button class="btn btn-p" id="identityConfirm">确定</button>
+        <button class="btn btn-p" id="identityConfirm" disabled>使用所选姓名</button>
       </div>
     </div>`;
   document.body.appendChild(overlay);
   const inp = overlay.querySelector('#identityNameInput');
+  let chosen=null,sequence=0,timer=null;
+  const results=overlay.querySelector('#identitySearchResults'),confirmButton=overlay.querySelector('#identityConfirm');
+  inp.addEventListener('input',()=>{
+    chosen=null;confirmButton.disabled=true;clearTimeout(timer);const ticket=++sequence,query=inp.value.trim();
+    results.replaceChildren();if(!query)return;
+    timer=setTimeout(async()=>{
+      try{
+        const response=await fetch('/api/identity/search?'+new URLSearchParams({q:query})),payload=await response.json();
+        if(ticket!==sequence||!overlay.isConnected)return;
+        if(!response.ok)throw Error(payload.error||'查询失败');
+        results.innerHTML=payload.people.length?'':'<p>未找到匹配姓名，请检查输入</p>';
+        for(const person of payload.people){const button=document.createElement('button');button.type='button';button.className='identity-person-option';button.setAttribute('role','option');
+          const name=document.createElement('strong'),dept=document.createElement('small');name.textContent=person.name;dept.textContent=person.departmentPath||person.department||'';button.append(name,dept);
+          button.onclick=()=>{chosen=person;inp.value=person.name;results.replaceChildren();confirmButton.disabled=false;inp.focus();};results.appendChild(button);}
+      }catch(error){if(ticket===sequence)results.textContent=error.message;}
+    },300);
+  });
   inp.focus();
   const doConfirm = async () => {
-    const name = (inp.value || '').trim();
-    if (!name) { inp.style.borderColor = '#ef4444'; return; }
+    if (!chosen || inp.value.trim()!==chosen.name) { inp.style.borderColor = '#ef4444'; return; }
     try {
-      const u = await identifyUser(name);
+      const u = await identifyUser(chosen.userId);
       currentUser = u;
-      localStorage.setItem(USER_KEY, name);
+      localStorage.setItem(USER_KEY, chosen.userId);
       renderGreeting();
       overlay.remove();
+      if(typeof initNewUserGuide==='function')initNewUserGuide();
     } catch (e) { alert('提交失败，请重试'); }
   };
   overlay.querySelector('#identityConfirm').addEventListener('click', doConfirm);
@@ -225,6 +265,7 @@ function showIdentityModal(forced = false) {
 }
 
 async function initIdentity() {
+  if (dingTalkLoginRequired) { renderGreeting(); return; }
   const saved = localStorage.getItem(USER_KEY);
   if (saved) {
     try {

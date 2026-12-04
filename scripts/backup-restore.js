@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { Pool } = require('pg');
 const { BACKUP_FORMAT, loadBackup } = require('../lib/backup-format');
+const {SUPPORT_SCHEMA,restoreSupportBackup}=require('../lib/user-support');
 
 function argValue(name) {
   const index = process.argv.indexOf(name);
@@ -55,20 +56,25 @@ async function main() {
     }
     const schema = fs.readFileSync(path.join(__dirname, '..', 'migrations', '001_init.sql'), 'utf8');
     await client.query(schema);
+    await client.query(SUPPORT_SCHEMA);
     const existing = await client.query(
       `SELECT
          (SELECT COUNT(*)::int FROM app_state) AS state_count,
          (SELECT COUNT(*)::int FROM app_users) AS user_count,
          (SELECT COUNT(*)::int FROM history_entries) AS history_count,
-         (SELECT COUNT(*)::int FROM dingtalk_bindings) AS dingtalk_binding_count`,
+         (SELECT COUNT(*)::int FROM dingtalk_bindings) AS dingtalk_binding_count,
+         (SELECT COUNT(*)::int FROM app_onboarding) AS onboarding_count,
+         (SELECT COUNT(*)::int FROM app_feedback) AS feedback_count`,
     );
     const counts = existing.rows[0];
-    const nonEmpty = counts.state_count || counts.user_count || counts.history_count || counts.dingtalk_binding_count;
+    const nonEmpty = counts.state_count || counts.user_count || counts.history_count || counts.dingtalk_binding_count || counts.onboarding_count || counts.feedback_count;
     if (nonEmpty && process.env.RESTORE_ALLOW_NONEMPTY !== 'yes') {
       throw new Error('Target is not empty; set RESTORE_ALLOW_NONEMPTY=yes only after a separate safety backup.');
     }
 
     await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+    await client.query('DELETE FROM app_feedback');
+    await client.query('DELETE FROM app_onboarding');
     await client.query('DELETE FROM mutations');
     await client.query('DELETE FROM notification_outbox');
     await client.query('DELETE FROM dingtalk_bindings');
@@ -114,6 +120,7 @@ async function main() {
           binding.enabled, binding.updated_by, binding.updated_at],
       );
     }
+    await restoreSupportBackup(client,payload.tables);
     await client.query('COMMIT');
     console.log(JSON.stringify({ ok: true, restoredDatabase: actualDatabase, counts: payload.counts }));
   } catch (error) {

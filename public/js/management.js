@@ -13,19 +13,19 @@ function closeManageModal() {
 }
 
 function switchManageTab(tab) {
-  if ((tab === 'permissions' || tab === 'dingtalk') && !isPermissionAdmin()) return;
+  if(tab === 'conditions') return; // Retired UI; preserve stored legacy rules without applying them.
+  if (['permissions','dingtalk','feedback'].includes(tab) && !isPermissionAdmin()) return;
   manageActiveTab = tab;
   document.querySelectorAll('.mtab').forEach(t => t.classList.remove('active'));
   document.querySelector(`.mtab[onclick="switchManageTab('${tab}')"]`).classList.add('active');
   document.querySelectorAll('.manage-panel').forEach(p => p.style.display = 'none');
   document.getElementById('panel' + tab.charAt(0).toUpperCase() + tab.slice(1)).style.display = '';
-  const hint = tab === 'people' ? '人员列表下方可维护全员共用的雷达字段；排班表姓名悬停即可查看。' :
+  const hint = tab === 'people' ? (isPermissionAdmin()?'可维护人员与雷达；排班表姓名悬停可查看评分。':'可添加内部、外协人员及删除外协；内部删除和雷达维护仅管理员可用。') :
     tab === 'groups' ? '编辑排班小组。' :
-    tab === 'conditions' ? '用关键词和颜色快速标记重要排班内容。' :
     tab === 'permissions' ? '账号权限只对张雅镜、林俊凯和简慧仪开放。' : '选择配色主题与字体样式。';
   const resolvedHint = tab === 'dingtalk'
     ? '绑定人员对应的钉钉 userId；排班保存成功后才会异步私发，不影响排班保存。'
-    : hint;
+    : tab === 'feedback' ? '仅管理员可查看反馈；处理后可标记状态并填写备注。' : hint;
   const hintEl = document.getElementById('manageHint');
   hintEl.textContent = resolvedHint;
   hintEl.style.display = resolvedHint ? '' : 'none';
@@ -109,6 +109,7 @@ function renderThemeTab() {
 }
 
 function managePersonHTML(person, color) {
+  const admin=isPermissionAdmin(),external=data.externalPeople.some(p=>p.id===person.id);
   const fields = getRadarFields();
   const scores = getPersonRadarScores(person.id);
   const scored = fields.filter(field => Object.prototype.hasOwnProperty.call(scores, field.id)).length;
@@ -125,12 +126,12 @@ function managePersonHTML(person, color) {
       <span class="manage-person-radar-summary${scored ? '' : ' empty'}">${summary}</span>
     </span>
     <span class="manage-item-actions">
-      <button class="manage-icon-btn" onclick="editPersonRadar('${person.id}')" title="设置雷达分数" aria-label="设置 ${esc(person.name)} 的雷达分数">◈</button>
-      <button class="manage-icon-btn" onclick="renamePerson('${person.id}')" title="修改姓名" aria-label="修改 ${esc(person.name)}">✎</button>
-      <button class="manage-icon-btn danger" onclick="removePerson('${person.id}')" title="删除人员" aria-label="删除 ${esc(person.name)}">×</button>
+      ${admin?`<button class="manage-icon-btn" onclick="editPersonRadar('${person.id}')" title="设置雷达分数" aria-label="设置 ${esc(person.name)} 的雷达分数">◈</button><button class="manage-icon-btn" onclick="renamePerson('${person.id}')" title="修改姓名" aria-label="修改 ${esc(person.name)}">✎</button>`:''}
+      ${admin||external?`<button class="manage-icon-btn danger" onclick="removePerson('${person.id}')" title="删除人员" aria-label="删除 ${esc(person.name)}">×</button>`:''}
     </span>
   </div>`;
 }
+function canRemoveSchedulePerson(person){return isPermissionAdmin()||(person?._cat==='external'&&!data.internalPeople.some(p=>p.id===person.id));}
 
 function manageGroupHTML(group, index) {
   const color = group.color || COLORS[index % COLORS.length];
@@ -161,11 +162,6 @@ function renderManageTab() {
     document.getElementById('manageGroupTags').innerHTML = data.groups
       .map(manageGroupHTML)
       .join('') || '<div class="manage-empty">暂无小组</div>';
-  } else if (manageActiveTab === 'conditions') {
-    renderConditionPalette();
-    document.getElementById('conditionRuleCount').textContent = `${(data.conditionRules || []).length} 条`;
-    document.getElementById('conditionRulesList').innerHTML = (data.conditionRules || []).map(condRuleHTML).join('') || '<span class="cond-empty" style="font-size:12px;color:var(--text2);">暂无规则，上方添加</span>';
-    delete document.getElementById('conditionRulesList').dataset.editing;
   } else if (manageActiveTab === 'theme') {
     renderThemeTab();
   } else if (manageActiveTab === 'permissions') {
@@ -174,12 +170,15 @@ function renderManageTab() {
   } else if (manageActiveTab === 'dingtalk') {
     renderDingTalkNotificationPanel();
     loadDingTalkNotificationSettings();
+  } else if (manageActiveTab === 'feedback') {
+    loadFeedbackPanel();
   }
 }
 
 function renderRadarFieldSettings() {
   const fields = getRadarFields();
   const canEdit = canManageRadarFields();
+  const panel=document.getElementById('radarFieldList')?.closest('.radar-field-section');if(panel)panel.style.display=canEdit?'':'none';
   document.getElementById('radarFieldCount').textContent = `${fields.length} 项`;
   const addInput = document.getElementById('newRadarFieldInput');
   addInput.readOnly = !canEdit;
@@ -339,6 +338,7 @@ function addPersonFromInput(cat) {
 }
 
 function renamePerson(id) {
+  if(!isPermissionAdmin())return;
   // 管理界面只操作常用模板（internal/external），避免 findPersonList 优先命中本周快照
   let p = data.internalPeople.find(x => x.id === id);
   let listName = 'internal';
@@ -365,6 +365,7 @@ function renamePerson(id) {
 }
 
 function removePerson(id) {
+  if(!isPermissionAdmin()&&data.internalPeople.some(p=>p.id===id)){toast('只有管理员可以删除内部人员');return;}
   if (!confirm('确定从常用模板及所有周人员列表中删除该人员？\n排班数据仍保留，但表格中不再显示。')) return;
   let idx = data.internalPeople.findIndex(p => p.id === id);
   let list = null;
@@ -501,6 +502,7 @@ function removePersonFromWeek(personId) {
   const idx = wp.findIndex(p => p.id === personId);
   if (idx < 0) return;
   const person = wp[idx];
+  if(!isPermissionAdmin()&&(person._cat!=='external'||data.internalPeople.some(p=>p.id===personId))){toast('只有管理员可以删除内部人员');return;}
   if (!confirm(`确定从本周删除「${person.name}」？\n其他周和常用模板不受影响。`)) return;
   wp.splice(idx, 1);
   lockWeekPeople();
@@ -523,208 +525,6 @@ function removeGroup(id) {
   saveData(); renderManageTab(); renderAll();
 }
 
-function addConditionRule() {
-  const inp = document.getElementById('newCondText');
-  const text = inp.value.trim();
-  if (!text) return;
-  if (!data.conditionRules) data.conditionRules = [];
-  if (data.conditionRules.find(r => r.text === text)) { alert('已存在'); return; }
-  const color = selectedCondColor || '#ef4444';
-  const rule = { id: 'cr' + Date.now(), text, color };
-  data.conditionRules.push(rule);
-  inp.value = '';
-  saveData();
-  // 延迟DOM操作，确保IME事件已完成
-  setTimeout(() => {
-    const el = document.getElementById('conditionRulesList');
-    if (el.querySelector('.cond-empty')) el.innerHTML = '';
-    el.insertAdjacentHTML('beforeend', condRuleHTML(rule));
-    el.scrollTop = el.scrollHeight;
-    document.getElementById('conditionRuleCount').textContent = `${data.conditionRules.length} 条`;
-    inp.focus();
-  }, 0);
-}
-
-function pickCondColor(el, color) {
-  selectedCondColor = color;
-  document.querySelectorAll('#presetColors .condition-color').forEach(button => {
-    button.classList.toggle('active', button.dataset.color === color);
-  });
-  updateSelectedCondColorUI();
-}
-
-// ========================= 颜色系列 =========================
-const COLOR_SERIES = {
-  highlight: {
-    name: '重点鲜明',
-    colors: ['#ef4444','#f43f5e','#ec4899','#d946ef','#a855f7','#8b5cf6','#6366f1','#3b82f6','#0ea5e9','#06b6d4','#14b8a6','#10b981','#22c55e','#84cc16','#eab308','#f59e0b','#f97316','#fb7185'],
-  },
-  soft: {
-    name: '柔和浅色',
-    colors: ['#fecdd3','#fbcfe8','#f5d0fe','#e9d5ff','#ddd6fe','#c7d2fe','#bfdbfe','#bae6fd','#a5f3fc','#99f6e4','#a7f3d0','#bbf7d0','#d9f99d','#fef08a','#fde68a','#fed7aa','#fecaca','#e2e8f0'],
-  },
-  cool: {
-    name: '冷静蓝绿',
-    colors: ['#1d4ed8','#2563eb','#0284c7','#0891b2','#0e7490','#0f766e','#059669','#047857','#60a5fa','#38bdf8','#22d3ee','#2dd4bf','#34d399','#6ee7b7','#93c5fd','#67e8f9','#5eead4','#a7f3d0'],
-  },
-  warm: {
-    name: '暖色能量',
-    colors: ['#b91c1c','#dc2626','#e11d48','#ea580c','#f97316','#d97706','#f59e0b','#ca8a04','#facc15','#fb7185','#fda4af','#fdba74','#fed7aa','#fcd34d','#fde68a','#be123c','#c2410c','#a16207'],
-  },
-  muted: {
-    name: '低饱和',
-    colors: ['#c9a5a0','#b8a89a','#a3b5a6','#a8bfc2','#b4a7c4','#d4b8c7','#c2b5a7','#b5b8c2','#a8c4c2','#d1c4b8','#c8b8d0','#b0c4b8','#c4a8b0','#bcc4c0','#d8c8c0','#c0b8c8','#94a3b8','#a8a29e'],
-  },
-  deep: {
-    name: '深色对比',
-    colors: ['#7f1d1d','#881337','#701a75','#581c87','#4c1d95','#312e81','#1e3a8a','#0c4a6e','#164e63','#134e4a','#14532d','#365314','#713f12','#78350f','#7c2d12','#334155','#3f3f46','#1f2937'],
-  },
-};
-let currentColorSeries = 'highlight';
-let selectedCondColor = '#ef4444';
-
-function switchPresetSeries(k) {
-  currentColorSeries = k;
-  renderConditionPalette();
-}
-
-function updateSelectedCondColorUI() {
-  const swatch = document.getElementById('selectedCondSwatch');
-  const hex = document.getElementById('selectedCondHex');
-  const custom = document.getElementById('customCondColor');
-  if (swatch) swatch.style.background = selectedCondColor;
-  if (hex) hex.textContent = selectedCondColor.toUpperCase();
-  if (custom) custom.value = selectedCondColor;
-}
-
-function renderConditionPalette() {
-  const tabs = document.getElementById('colorSeriesBtns');
-  const grid = document.getElementById('presetColors');
-  if (!tabs || !grid) return;
-  tabs.innerHTML = Object.entries(COLOR_SERIES).map(([key, series]) =>
-    `<button class="${key === currentColorSeries ? 'active' : ''}"
-      onclick="switchPresetSeries('${key}')">${series.name}</button>`
-  ).join('');
-  grid.innerHTML = COLOR_SERIES[currentColorSeries].colors.map(color =>
-    `<button class="condition-color${color === selectedCondColor ? ' active' : ''}"
-      style="--swatch:${color}" data-color="${color}" title="${color.toUpperCase()}"
-      aria-label="选择颜色 ${color}" onclick="pickCondColor(this,'${color}')"></button>`
-  ).join('');
-  updateSelectedCondColorUI();
-}
-
-function setCustomCondColor(color) {
-  selectedCondColor = color;
-  document.querySelectorAll('#presetColors .condition-color').forEach(button => button.classList.remove('active'));
-  updateSelectedCondColorUI();
-}
-
-function condRuleHTML(r) {
-  return `<div class="cond-rule" id="condRule_${r.id}">
-    <button class="cond-rule-color" style="--rule-color:${r.color}" onclick="startEditCondition('${r.id}')"
-      title="修改颜色" aria-label="修改规则颜色"></button>
-    <span class="cond-text" onclick="startEditCondition('${r.id}')">包含「${esc(r.text)}」</span>
-    <span class="cond-act" onclick="startEditCondition('${r.id}')" title="编辑">✎</span>
-    <span class="cond-act del" onclick="removeConditionRule('${r.id}')" title="删除">×</span>
-  </div>`;
-}
-
-function removeConditionRule(id) {
-  data.conditionRules = data.conditionRules.filter(r => r.id !== id);
-  saveData();
-  const el = document.getElementById('condRule_' + id);
-  if (el) {
-    el.remove();
-    document.getElementById('conditionRuleCount').textContent = `${data.conditionRules.length} 条`;
-    if (data.conditionRules.length === 0) document.getElementById('conditionRulesList').innerHTML = '<span class="cond-empty" style="font-size:12px;color:var(--text2);">暂无规则，上方添加</span>';
-  }
-}
-
-function startEditCondition(id) {
-  const rule = data.conditionRules.find(r => r.id === id);
-  if (!rule) return;
-  const el = document.getElementById('condRule_' + id);
-  if (!el) return;
-  document.getElementById('conditionRulesList').dataset.editing = id;
-  const editColors = COLOR_SERIES[currentColorSeries].colors.slice(0, 18);
-  el.outerHTML = `<div class="cond-rule cond-rule-editing" id="condRule_${id}">
-    <div class="cond-edit-main">
-      <input type="text" id="condEditText_${id}" value="${esc(rule.text)}"
-      onkeydown="if(event.key==='Enter' && !event.isComposing)saveEditCondition('${id}');if(event.key==='Escape')renderManageTab()">
-      <label class="cond-edit-custom" title="自定义颜色">
-        <input type="color" value="${rule.color}" onchange="pickEditColorValue(this.value,'${id}',this)">
-        <span style="background:${rule.color}"></span>
-      </label>
-      <button class="manage-icon-btn" onclick="saveEditCondition('${id}')" title="保存">✓</button>
-      <button class="manage-icon-btn danger" onclick="renderManageTab()" title="取消">×</button>
-    </div>
-    <div class="cond-edit-colors">
-      ${editColors.map(color => `<button class="${color === rule.color ? 'active' : ''}"
-        style="--swatch:${color}" onclick="pickEditColor(this,'${color}','${id}')" data-color="${color}"
-        title="${color.toUpperCase()}" aria-label="选择颜色 ${color}"></button>`).join('')}
-    </div>
-  </div>`;
-  const inp = document.getElementById('condEditText_' + id);
-  inp.focus(); inp.select();
-}
-
-function pickEditColor(el, color, id) {
-  const rule = data.conditionRules.find(r => r.id === id);
-  if (!rule) return;
-  rule.color = color;
-  saveData();
-  const parent = el.closest('.cond-rule');
-  if (parent) {
-    parent.querySelectorAll('.cond-edit-colors button').forEach(button => {
-      button.classList.toggle('active', button.dataset.color === color);
-    });
-    const customPreview = parent.querySelector('.cond-edit-custom span');
-    const customInput = parent.querySelector('.cond-edit-custom input');
-    if (customPreview) customPreview.style.background = color;
-    if (customInput) customInput.value = color;
-  }
-}
-
-function pickEditColorValue(color, id, input) {
-  const rule = data.conditionRules.find(r => r.id === id);
-  if (!rule) return;
-  rule.color = color;
-  saveData();
-  const parent = input.closest('.cond-rule');
-  if (parent) {
-    parent.querySelectorAll('.cond-edit-colors button').forEach(button => button.classList.remove('active'));
-    const preview = parent.querySelector('.cond-edit-custom span');
-    if (preview) preview.style.background = color;
-  }
-}
-
-function saveEditCondition(id) {
-  const inp = document.getElementById('condEditText_' + id);
-  if (!inp) return;
-  const newText = inp.value.trim();
-  if (!newText) { renderManageTab(); return; }
-  const rule = data.conditionRules.find(r => r.id === id);
-  if (!rule) return;
-  if (newText !== rule.text && data.conditionRules.find(r => r.text === newText)) {
-    alert('已存在相同规则'); renderManageTab(); return;
-  }
-  rule.text = newText;
-  delete document.getElementById('conditionRulesList').dataset.editing;
-  saveData(); renderManageTab();
-}
-
-function editConditionRule(id) {
-  startEditCondition(id);
-}
-
-// 根据条件规则获取单元格颜色（返回颜色或 null）
-function getConditionColor(content) {
-  if (!data.conditionRules || !content) return null;
-  for (const rule of data.conditionRules) {
-    if (content.indexOf(rule.text) !== -1) return rule.color;
-  }
-  return null;
-}
 
 function hexToRgba(hex, alpha) {
   hex = hex.replace('#', '');

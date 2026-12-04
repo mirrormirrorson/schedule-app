@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 const { encryptBackup, serializePlainBackup, sha256 } = require('../lib/backup-format');
+const {exportSupportBackup}=require('../lib/user-support');
 
 function argValue(name) {
   const index = process.argv.indexOf(name);
@@ -48,6 +49,7 @@ async function readConsistentBackup(pool, databaseUrl) {
       `SELECT person_id, person_name, dingtalk_user_id, enabled, updated_by, updated_at
        FROM dingtalk_bindings ORDER BY person_name ASC`,
     );
+    const support=await exportSupportBackup(client);
     await client.query('COMMIT');
     const parsed = new URL(databaseUrl);
     const createdAt = new Date().toISOString();
@@ -57,6 +59,7 @@ async function readConsistentBackup(pool, databaseUrl) {
       historyEntries: history.rows,
       mutations: mutations.rows,
       dingtalkBindings: dingtalkBindings.rows,
+      ...support,
     };
     return {
       format: 'schedule-app-logical-backup-v1',
@@ -71,6 +74,8 @@ async function readConsistentBackup(pool, databaseUrl) {
         historyEntries: tables.historyEntries.length,
         mutations: tables.mutations.length,
         dingtalkBindings: tables.dingtalkBindings.length,
+        appOnboarding:tables.appOnboarding.length,
+        appFeedback:tables.appFeedback.length,
       },
       tables,
     };

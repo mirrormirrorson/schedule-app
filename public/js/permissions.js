@@ -4,12 +4,12 @@ let managedPermissionUsers = [];
 let permissionUsersLoading = false;
 
 function isPermissionAdmin() {
-  return !!currentUser && (currentUser.isPermissionAdmin === true || PERMISSION_ADMIN_NAMES.has(currentUser.name));
+  return !!currentUser && PERMISSION_ADMIN_NAMES.has(currentUser.name);
 }
 
 function currentRadarPermissions() {
   if (isPermissionAdmin()) return { canScoreRadar: true, canManageRadarFields: true };
-  return currentUser && currentUser.permissions ? currentUser.permissions : {};
+  return {canScoreRadar:false,canManageRadarFields:false};
 }
 
 function canScoreRadar() {
@@ -36,7 +36,9 @@ function updatePermissionTabVisibility() {
   if (tab) tab.style.display = isPermissionAdmin() ? '' : 'none';
   const dingtalkTab = document.getElementById('dingtalkManageTab');
   if (dingtalkTab) dingtalkTab.style.display = isPermissionAdmin() ? '' : 'none';
-  if (!isPermissionAdmin() && (manageActiveTab === 'permissions' || manageActiveTab === 'dingtalk')) switchManageTab('people');
+  const feedbackTab = document.getElementById('feedbackManageTab');
+  if(feedbackTab)feedbackTab.style.display=isPermissionAdmin()?'':'none';
+  if (!isPermissionAdmin() && ['permissions','dingtalk','feedback'].includes(manageActiveTab)) { document.getElementById('feedbackList')?.replaceChildren();switchManageTab('people'); }
 }
 
 function permissionUserCard(user) {
@@ -49,8 +51,7 @@ function permissionUserCard(user) {
       <small>最近登录：${esc(lastSeen)}</small>
     </div>
     <div class="permission-switches">
-      <label><input type="checkbox" ${permissions.canScoreRadar ? 'checked' : ''} ${protectedAdmin ? 'disabled' : ''} onchange="updateManagedPermission('${user.id}','canScoreRadar',this.checked)"><span>填写雷达评分</span></label>
-      <label><input type="checkbox" ${permissions.canManageRadarFields ? 'checked' : ''} ${protectedAdmin ? 'disabled' : ''} onchange="updateManagedPermission('${user.id}','canManageRadarFields',this.checked)"><span>维护雷达字段</span></label>
+      <span>${protectedAdmin?'管理员可维护雷达评分与字段':'普通人员：不可维护雷达评分与字段'}</span>
     </div>
     <button class="btn permission-delete" ${protectedAdmin ? 'disabled title="权限管理员账号受保护"' : ''} onclick="deleteManagedAccount('${user.id}')">删除账号</button>
   </div>`;

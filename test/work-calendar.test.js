@@ -28,3 +28,9 @@ test('ordinary dates fall back to weekday and weekend rules', () => {
   assert.equal(calendar.getDayInfo('2026-09-14').kind, 'work');
   assert.equal(calendar.getDayInfo('2026-09-19').kind, 'rest');
 });
+test('2027 statutory holidays and adjusted working weekends override normal weekdays',()=>{
+ const calendar=loadCalendar();
+ for(const date of ['2027-01-01','2027-02-05','2027-02-13','2027-04-05','2027-05-05','2027-06-09','2027-09-15','2027-10-07']){assert.equal(calendar.getDayInfo(date).kind,'rest',date);assert.equal(calendar.getDayInfo(date).official,true,date);}
+ for(const date of ['2027-01-31','2027-02-14','2027-05-08','2027-09-26','2027-10-09']){assert.equal(calendar.getDayInfo(date).kind,'work',date);assert.equal(calendar.getDayInfo(date).adjusted,true,date);}
+ assert.equal(calendar.getDayInfo('2026-01-01').kind,'rest');assert.equal(calendar.getDayInfo('2027-01-04').kind,'work');
+});

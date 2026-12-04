@@ -1,0 +1,31 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const directory=fs.mkdtempSync(path.join(os.tmpdir(),'primary-video-api-'));process.env.DB_PATH=path.join(directory,'db.json');delete process.env.DATABASE_URL;delete process.env.FEISHU_LOCAL_SYNC;delete process.env.FEISHU_LOCAL_OFFLINE;
+const {app,store}=require('../server'),{FeishuEfficiencySync,TABLES,performanceFields}=require('../lib/feishu-efficiency'),{reconcileCatalog}=require('../lib/video-catalog');
+const make=(id,video,person='a',rule='rule-6',score=6,type='剪辑')=>({kind:'structured-v1',schemaVersion:2,orderId:id,createdAt:'2026-12-03T01:00:00Z',startDate:'2026-12-07',endDate:'2026-12-07',taskType:type,projectId:'recP',projectName:'项目',contact:{userId:'staff',name:'对接'},items:[{id:id+'-item',productionType:type,videoId:video.id,videoName:video.name,ruleId:rule,productType:'剪辑',grade:score===6?'C':'B',score:type==='修改'?0:score,expectedHours:.5,referenceOnly:type==='修改'}]});
+test('primary store owns video state immediately: delete/recreate on another teacher gives real points with Feishu delayed/offline',async t=>{
+ await store.init();let state=await store.getState();await store.replaceState({...state,internalPeople:[{id:'a',name:'甲'},{id:'b',name:'乙'}],groups:[{id:'g',name:'组'}],schedules:{}},state._revision);const user=await store.identify('林俊凯');
+ const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));const base='http://127.0.0.1:'+server.address().port;
+ const post=async(url,body)=>{const response=await fetch(base+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:response.status,...await response.json()};};
+ const created=await post('/api/videos',{name:'生命周期视频',projectId:'recP',projectName:'项目',actor:user});assert.equal(created.status,200);const video=created.video;
+ assert.ok(JSON.parse(fs.readFileSync(process.env.DB_PATH,'utf8')).videoCatalog[video.id]);
+ const patch=async(person,before,after)=>post('/api/state/patch',{actor:user,mutationId:crypto.randomUUID(),changes:[{path:['schedules','2026-12-07','g',person+'_2026-12-07'],before:before.length?{exists:true,value:before}:{exists:false},after:after.length?{exists:true,value:after}:{exists:false}}]});
+ const sync=new FeishuEfficiencySync({directory:path.join(directory,'sync'),now:()=>new Date('2026-12-03T00:00:00Z'),runner:async()=>{throw Error('No external services');}});sync.schedule=()=>{};const remote=new Map();let ordinal=0;sync.write=async(table,fields,id)=>{id||='r'+(++ordinal);remote.set(table+':'+id,fields);return id;};sync.remove=async(table,id)=>{remote.delete(table+':'+id);};const flush=async()=>{for(const job of Object.values(sync.state.jobs))job.due=0;await sync.flush();};
+ const original=make('first',video);let result=await patch('a',[],[original]);assert.equal(result.status,200);sync.observe(result.state);await flush();assert.equal([...remote.values()].find(row=>row['执行人']==='甲')['积分'],6);
+ result=await patch('a',[original],[]);assert.equal(result.status,200);sync.observe(result.state);
+ const search=await (await fetch(base+'/api/videos?projectId=recP&projectName='+encodeURIComponent('项目'))).json();assert.equal(search.videos[0].initialOrderId,undefined);assert.equal(search.videos[0].initialPersonId,undefined);
+ const replacement=make('second',video,'b','rule-9',9);result=await patch('b',[],[replacement]);assert.equal(result.status,200);assert.equal(result.state.videoCatalog[video.id].initialPersonId,'b');assert.equal(result.state.videoCatalog[video.id].initialPoints,9);sync.observe(result.state);await flush();const rows=[...remote.values()].filter(row=>row['执行人']);assert.equal(rows.length,1);assert.equal(rows[0]['执行人'],'乙');assert.equal(rows[0]['积分'],9);
+ const invalid=make('revision',video,'a','rule-17',0,'修改');assert.equal((await patch('a',[],[invalid])).status,400);const valid=make('revision',video,'a','rule-9',0,'修改');result=await patch('a',[],[valid]);assert.equal(result.status,200);sync.observe(result.state);const job=Object.values(sync.state.jobs).find(job=>job.entry?.type==='修改');assert.equal(Object.hasOwn(performanceFields(job.entry.key,job.entry,[]),'积分'),false);await flush();assert.equal([...remote.values()].filter(row=>row['执行人']).length,2);
+ assert.equal((await post('/api/state/patch',{actor:user,mutationId:crypto.randomUUID(),changes:[{path:['videoCatalog'],before:{exists:true,value:result.state.videoCatalog},after:{exists:true,value:{}}}]})).status,400);sync.close();
+});
+test('catalog reconciliation preserves live transfer review but clears cancelled initial ownership',()=>{const video={id:'v',name:'名',initialOrderId:'first',initialPersonId:'a',initialPoints:6,ruleId:'rule-6',productType:'剪辑'},entry=make('first',video);const snapshot={internalPeople:[{id:'b'}],schedules:{'2026-12-07':{g:{'b_2026-12-07':[entry]}}}};assert.equal(reconcileCatalog({v:video},snapshot).v.initialPersonId,'a');assert.equal(reconcileCatalog({v:video},{schedules:{}}).v.initialPersonId,undefined);});
+test.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+test('new structured orders in older calendar weeks are exported, legacy migration cutoff does not hide them',()=>{
+ const video={id:'v',name:'名'},entry=make('older',video);entry.startDate=entry.endDate='2026-11-16';
+ const snapshot={internalPeople:[{id:'a',name:'甲'}],schedules:{'2026-11-16':{g:{'a_2026-11-16':[entry]}}}};
+ assert.equal(Object.values(require('../lib/feishu-local-sync').collectOrders(snapshot)).length,1);
+ const rows=Object.values(require('../lib/feishu-efficiency').summarizeEfficiency(snapshot));assert.equal(rows.length,1);assert.equal(rows[0].points,6);
+});
+test('deleted and recreated initial with a reused draft ID is not a live transfer',()=>{
+ const video={id:'v',name:'名',initialOrderId:'first',initialPersonId:'a',performanceOrigins:{a:{createdAt:'2026-12-03T00:00:00Z'}}},entry=make('first',video);
+ const snapshot={internalPeople:[{id:'b'}],schedules:{'2026-12-07':{g:{'b_2026-12-07':[entry]}}}};assert.equal(reconcileCatalog({v:video},snapshot).v.initialPersonId,'b');
+});

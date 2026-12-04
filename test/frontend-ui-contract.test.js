@@ -7,15 +7,21 @@ function read(relativePath) {
   return fs.readFileSync(path.join(__dirname, '..', relativePath), 'utf8');
 }
 
-test('cell editing remains on the original textarea interaction', () => {
+test('legacy cells retain textarea editing while new schedule orders use the structured editor', () => {
   const source = read('public/js/schedule-core.js');
+  const structured = read('public/js/structured-schedule.js');
+  const html = read('public/index.html');
   const css = read('public/css/app.css');
   assert.match(source, /<textarea placeholder="输入任务" id="editInput"><\/textarea>/);
   assert.match(source, /ta\.value = oldVal/);
   assert.match(source, /isEdit && editing\.idx >= 0/);
   assert.match(source, /et-block et-new-block/);
   assert.doesNotMatch(source, /contenteditable="true"/);
-  assert.doesNotMatch(source, /entry-editor-host/);
+  assert.match(source, /openStructuredEntryEditor/);
+  assert.match(source, /structuredEntryHtml/);
+  assert.match(structured, /const KIND = 'structured-v1'/);
+  assert.match(html, /id="structuredScheduleModal"/);
+  assert.doesNotMatch(html, /id="structuredCopyReviewModal"/);
   assert.match(css, /\.cell\.editing textarea\s*\{/);
   assert.match(css, /\.et-block\s*\{[\s\S]*flex:\s*1 1 0/);
   assert.doesNotMatch(css, /\.et-block-editor\s*\{/);
@@ -37,17 +43,15 @@ test('history refresh is conditional and no longer downloads every four seconds'
   assert.doesNotMatch(source, /}, 4000\);/);
 });
 
-test('condition colors are redesigned while themes remain unchanged', () => {
+test('project colors replace manual conditions while themes remain unchanged', () => {
   const source = read('public/js/management.js');
   const html = read('public/index.html');
   const css = read('public/css/enhancements.css');
-  for (const label of ['重点鲜明', '柔和浅色', '冷静蓝绿', '暖色能量', '低饱和', '深色对比']) {
-    assert.match(source, new RegExp(label));
-  }
   for (const label of ['柔和粉', '蓝白专业', '科技深空', '薄荷清新']) {
     assert.match(source, new RegExp(label));
   }
-  assert.match(html, /id="customCondColor"/);
+  assert.doesNotMatch(html, /id="customCondColor"|switchManageTab\('conditions'\)|id="ovModeBtn"/);
+  assert.doesNotMatch(source,/function addConditionRule|function getConditionColor/);
   assert.doesNotMatch(source, /schedule_font_size/);
   assert.doesNotMatch(source, /可爱手帐风|简约办公风|未来科技风|清新自然风/);
   assert.match(css, /\.condition-color,[\s\S]*width:\s*24px/);
@@ -209,11 +213,11 @@ test('future scheduling cycles are editable only by protected admins', () => {
   const schedule = read('public/js/schedule-core.js');
   const sync = read('public/js/state-sync.js');
   const server = read('server.js');
-  assert.match(schedule, /function scheduleWeekKey\(now = new Date\(\)\)/);
+  assert.match(schedule, /function scheduleWeekKey\(now = typeof schedulePreviewNow/);
   assert.match(schedule, /const daysToNextMonday = day === 0 \? 1 : 8 - day/);
-  assert.match(schedule, /function isScheduleWeekOpen\(now = new Date\(\)\)/);
+  assert.match(schedule, /function isScheduleWeekOpen\(now = typeof schedulePreviewNow/);
   assert.match(schedule, /targetWeek && !isScheduleWeekOpen\(now\)/);
-  assert.match(schedule, /function canEditScheduleWeek\(weekKey = wsKey\(\), now = new Date\(\)\)/);
+  assert.match(schedule, /function canEditScheduleWeek\(weekKey = wsKey\(\), now = typeof schedulePreviewNow/);
   assert.match(schedule, /typeof isPermissionAdmin === 'function' && isPermissionAdmin\(\)/);
   assert.match(schedule, /SCHEDULE_OPEN_HOUR_SHANGHAI = 14/);
   assert.match(schedule, /还未进入排班时间，请于周一下午 2:00 后再填写/);
@@ -223,7 +227,7 @@ test('future scheduling cycles are editable only by protected admins', () => {
   assert.match(schedule, /async function pasteToSelection\(\) \{\s*if \(!requireScheduleWeekEdit\(\)\) return;/);
   assert.match(schedule, /function ovEntryEdit\([\s\S]*?if \(!requireScheduleWeekEdit\(\)\) return;/);
   assert.match(sync, /payload\.error === 'future schedule permission denied'/);
-  assert.match(server, /function scheduleWeekKeyForShanghai\(now = new Date\(\)\)/);
+  assert.match(server, /function scheduleWeekKeyForShanghai\(now = scheduleNow\(\)\)/);
   assert.match(server, /futureScheduleWeeksFromChanges\(changes\)/);
   assert.match(server, /error: 'future schedule permission denied'/);
 });

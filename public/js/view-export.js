@@ -1,9 +1,4 @@
 // ========================= 切换 =========================
-function toggleOverviewMode() {
-  ovConditionMode = !ovConditionMode;
-  document.getElementById('ovModeBtn')._manualOff = !ovConditionMode;
-  renderOverview();
-}
 
 function switchGroup(id) {
   if (editing) commitEdit();
@@ -26,7 +21,7 @@ function clearGroup() {
     delete data.schedules[ws][activeGroupId];
   }
   if (changes.length > 0) {
-        pushUndo(changes);
+    if(pushUndo(changes)===false)return;
   }
   saveData();
   clearSelection();
@@ -45,6 +40,10 @@ function renderAll() {
 }
 
 function renderGroupTabs() {
+  // Legacy group storage remains readable; the only user-facing schedule is the overview.
+  activeGroupId = '__overview__';
+  document.getElementById('groupTabs').innerHTML = '';
+  return;
   const ws = wsKey();
   const sched = data.schedules[ws] || {};
   const scheduleWeek = scheduleWeekKey();
@@ -96,18 +95,6 @@ function exportExcel() {
   XLSX.writeFile(wb, `【内部】运营一部视频制作排期表_${wsKey()}.xlsx`);
 }
 
-async function exportImage() {
-  const { canvas, container } = await buildExportCanvas();
-  if (!canvas) return;
-
-  const link = document.createElement('a');
-  link.download = `OM1视频制作排班表_${wsKey()}.png`;
-  link.href = canvas.toDataURL('image/png');
-  link.click();
-  document.body.removeChild(container);
-  toast('图片已导出');
-}
-
 async function copyImageToClipboard() {
   const { canvas, container } = await buildExportCanvas();
   if (!canvas) return;
@@ -117,7 +104,7 @@ async function copyImageToClipboard() {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
     toast('图片已复制到剪切板');
   } catch(e) {
-    toast('复制失败，请尝试导出图片');
+    toast('复制失败，请允许浏览器访问剪贴板后重试');
   }
   document.body.removeChild(container);
 }
@@ -134,7 +121,7 @@ function getExportCellView(personId, dateStr) {
 async function buildExportCanvas() {
   // 构建干净的导出表格
   const container = document.createElement('div');
-  container.style.cssText = 'position:fixed;left:-9999px;top:0;background:#fff;padding:20px 24px;font-family:sans-serif;';
+  container.style.cssText = 'position:fixed;left:-9999px;top:0;width:1350px;box-sizing:border-box;background:#fff;padding:20px 24px;font-family:"Microsoft YaHei",sans-serif;';
 
   const title = document.createElement('h2');
   title.textContent = 'OM1视频制作排班表';
@@ -149,17 +136,22 @@ async function buildExportCanvas() {
   container.appendChild(subtitle);
 
   const table = document.createElement('table');
-  table.style.cssText = 'border-collapse:collapse;width:100%;font-size:12px;';
+  table.style.cssText = 'border-collapse:collapse;table-layout:fixed;width:100%;min-width:0;font-size:12px;';
+  const columns=document.createElement('colgroup');
+  for(let index=0;index<8;index++){const col=document.createElement('col');col.style.width=index===0?'140px':'calc((100% - 140px) / 7)';columns.appendChild(col);}
+  table.appendChild(columns);
   const thead = document.createElement('thead');
   const headerRow = document.createElement('tr');
   const thName = document.createElement('th');
   thName.textContent = '姓名';
-  thName.style.cssText = 'border:1px solid #ccc;padding:8px;background:#f9f9f9;font-weight:600;min-width:60px;';
+  thName.style.cssText = 'position:static;border:1px solid #ccd4df;padding:12px 8px;background:#f4f6f9;font-weight:600;width:140px;box-sizing:border-box;text-align:center;';
   headerRow.appendChild(thName);
   dates.forEach((d, i) => {
     const th = document.createElement('th');
-    th.innerHTML = `${fmtExportDate(d)}<br><small>${DAY_NAMES[i]}</small>`;
-    th.style.cssText = 'border:1px solid #ccc;padding:8px 6px;background:#f9f9f9;font-weight:600;font-size:11px;min-width:70px;';
+    const calendar=calendarDayInfo(d),background=calendar.adjusted?'#fff5d9':calendar.kind==='rest'?'#fff0f3':'#edf6ff';
+    th.innerHTML = `${fmtExportDate(d)}<br><small>${DAY_NAMES[i]} ${calendar.mark}</small>`;
+    th.title=calendar.name||'';
+    th.style.cssText = `position:static;border:1px solid #ccd4df;padding:12px 6px;background:${background};font-weight:600;font-size:12px;box-sizing:border-box;`;
     headerRow.appendChild(th);
   });
   thead.appendChild(headerRow);
@@ -171,6 +163,7 @@ async function buildExportCanvas() {
   people.forEach(p => {
     if (p._cat !== lastCat) {
       const sepRow = document.createElement('tr');
+      sepRow.className = 'section-row';
       const sepCell = document.createElement('td');
       sepCell.colSpan = 8;
       sepCell.textContent = p._cat === 'internal' ? '内部人员' : '外协人员';
@@ -182,41 +175,41 @@ async function buildExportCanvas() {
     const tr = document.createElement('tr');
     const tdName = document.createElement('td');
     tdName.textContent = p.name;
-    tdName.style.cssText = 'border:1px solid #ccc;padding:6px 8px;text-align:center;font-weight:500;';
+    tdName.style.cssText = 'position:static;border:1px solid #ccd4df;padding:10px 8px;text-align:center;vertical-align:middle;font-size:13px;font-weight:600;white-space:pre-wrap;background:#fafbfd;';
     if (p._cat === 'external') {
       tdName.style.background = '#fffde7';
       tr.style.background = '#fffef5';
     }
     tr.appendChild(tdName);
-    dates.forEach(d => {
+    dates.forEach((d,c) => {
       const td = document.createElement('td');
       const cellView = getExportCellView(p.id, fmtFull(d));
       const blocks = cellView.blocks;
       const minH = Math.max(70, blocks.length * 35);
-      td.style.cssText = `border:1px solid #ccc;padding:0;text-align:center;vertical-align:top;font-size:10px;word-break:break-word;position:relative;height:${minH}px;`;
+      td.style.cssText = `border:1px solid #ccc;padding:0;text-align:center;vertical-align:top;font-size:10px;word-break:break-word;position:relative;min-height:${minH}px;`;
+      const cell=document.createElement('div');cell.className='cell ov-cell';Object.assign(cell.dataset,{pid:p.id,date:fmtFull(d),c});cell.style.minHeight='70px';
       if (cellView.timeOff) {
         td.style.background = '#e5e7eb';
         td.style.color = '#6b7280';
         const leave = document.createElement('div');
         leave.textContent = '请假';
         leave.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;min-height:70px;box-sizing:border-box;font-size:12px;font-weight:700;letter-spacing:2px;';
-        td.appendChild(leave);
+        cell.classList.add('timeoff-cell');cell.appendChild(leave);
       } else if (blocks.length > 0) {
         const wrapper = document.createElement('div');
-        wrapper.style.cssText = 'display:flex;flex-direction:column;align-items:stretch;justify-content:center;height:100%;box-sizing:border-box;';
-        blocks.forEach(b => {
+        wrapper.style.cssText = 'display:flex;flex-direction:column;align-items:stretch;justify-content:center;height:auto;min-height:70px;box-sizing:border-box;';
+        blocks.filter(b=>!b.anchorDate).forEach(b => {
           const div = document.createElement('div');
-          div.textContent = b.note || '';
-          let ds = 'flex:1 1 auto;display:flex;align-items:center;justify-content:center;text-align:center;padding:3px 4px;border-radius:4px;line-height:1.4;white-space:pre-wrap;word-break:break-word;min-height:0;';
-          const condColor = getConditionColor(b.note);
-          if (condColor) {
-            ds += `color:#222;background:${hexToRgba(condColor,0.30)};font-weight:700;`;
-          }
+          div.className='ov-block';Object.assign(div.dataset,{gid:b.groupId,idx:b.idx,pid:p.id,date:fmtFull(d),orderId:b.entry?.orderId||'',note:b.note||''});
+          if(isStructuredEntry(b.entry)){div.classList.add('structured-entry');div.innerHTML=window.ScheduleStructuredEditor.compactCardHtml(b.entry);}
+          else div.textContent=b.note||'';
+          let ds = 'flex:1 0 auto;display:flex;flex-direction:column;text-align:center;padding:7px 6px;border-radius:4px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;min-height:max-content;box-sizing:border-box;'+entryProjectStyle(b.entry,b.note,b.groupId);
           div.style.cssText = ds;
           wrapper.appendChild(div);
         });
-        td.appendChild(wrapper);
+        cell.appendChild(wrapper);
       }
+      td.appendChild(cell);
       tr.appendChild(td);
     });
     tbody.appendChild(tr);
@@ -225,6 +218,8 @@ async function buildExportCanvas() {
   container.appendChild(table);
 
   document.body.appendChild(container);
+  table.classList.add('schedule-table');
+  window.ScheduleSpans.render(table,{state:data,week:wsKey(),resize:()=>{}});
   await new Promise(r => setTimeout(r, 100));
 
   try {
@@ -272,7 +267,8 @@ function copyToClipboard() {
 // ========================= 周选择器 =========================
 function updateWeekUI() {
   const end = new Date(currentWeek); end.setDate(end.getDate()+6);
-  document.getElementById('weekLabel').textContent = `${fmtDate(currentWeek)} ~ ${fmtDate(end)}`;
+  document.getElementById('weekLabel').textContent = `${currentWeek.getFullYear()}/${fmtDate(currentWeek)} ~ ${end.getFullYear()!==currentWeek.getFullYear()?end.getFullYear()+'/':''}${fmtDate(end)}`;
+  document.getElementById('weekLabel').title = `${fmtFull(currentWeek)} 至 ${fmtFull(end)}`;
   // 下一周期显示「排班周」标签
   const nextMonday = scheduleWeekKey();
   document.getElementById('weekBadge').style.display = (wsKey() === nextMonday) ? 'inline' : 'none';

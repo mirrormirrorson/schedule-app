@@ -44,3 +44,10 @@ test('image export renders an explicit grey 请假 marker', () => {
   assert.match(source, /td\.style\.background = '#e5e7eb'/);
   assert.match(source, /cellView\.timeOff/);
 });
+
+test('export shares project colors and structured work lines with natural content height',()=>{
+ assert.match(source,/ScheduleStructuredEditor.compactCardHtml\(b.entry\)/);
+ assert.match(source,/entryProjectStyle\(b.entry,b.note,b.groupId\)/);
+ assert.doesNotMatch(source,/getConditionColor|;height:\$\{minH\}px/);
+ assert.match(source,/height:auto;min-height:70px/);
+});

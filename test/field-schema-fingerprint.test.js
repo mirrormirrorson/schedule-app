@@ -1,0 +1,3 @@
+const test=require('node:test'),assert=require('node:assert/strict'),{fieldSchemaFingerprint:hash}=require('../lib/field-schema-fingerprint');
+test('field-list enumeration and JSON key order are not a schema change',()=>{const before={total:2,fields:[{id:'b',name:'乙',type:'text'},{id:'a',type:'number',name:'甲'}]},after={fields:[{name:'甲',type:'number',id:'a'},{type:'text',name:'乙',id:'b'}],total:2};assert.equal(hash(before),hash(after));});
+test('schema fingerprint still detects type, name and option-order changes',()=>{const before={fields:[{id:'a',name:'字段',type:'select',options:['甲','乙']}]};for(const patch of [{type:'number'},{name:'改名'},{options:['乙','甲']}])assert.notEqual(hash(before),hash({fields:[{...before.fields[0],...patch}]}));});

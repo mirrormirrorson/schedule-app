@@ -1,0 +1,86 @@
+(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;if(root)root.ScheduleSpans=api;})(typeof window!=='undefined'?window:globalThis,function(){
+ 'use strict';
+ function lanes(items){const ends=[];return items.sort((a,b)=>a.start-b.start||a.end-b.end).map(item=>{let lane=ends.findIndex(end=>end<item.start);if(lane<0)lane=ends.length;ends[lane]=item.end;return {...item,lane};});}
+ // Fill spare vertical bands only when they are free over the whole date span.
+ // A cross-day card remains one rectangle; never cover another day's task.
+ function fillBands(layout,count){
+  const occupied=Array.from({length:7},()=>Array(count).fill(null));
+  const result=layout.map((item,index)=>({...item,topBand:item.lane,bottomBand:item.lane,owner:index}));
+  for(const item of result)for(let day=item.start;day<=item.end;day++)occupied[day][item.lane]=item.owner;
+  for(const item of result){
+   const free=band=>{for(let day=item.start;day<=item.end;day++)if(occupied[day][band]!==null)return false;return true;};
+   const claim=band=>{for(let day=item.start;day<=item.end;day++)occupied[day][band]=item.owner;};
+   while(item.topBand>0&&free(item.topBand-1))claim(--item.topBand);
+   while(item.bottomBand<count-1&&free(item.bottomBand+1))claim(++item.bottomBand);
+  }
+  return result;
+ }
+ function columnAt(cells,x){return cells.findIndex(cell=>{const rect=cell.closest('td').getBoundingClientRect();return x>=rect.left&&x<rect.right;});}
+ function cellAt(table,x,y){return [...table.querySelectorAll('.ov-cell')].find(cell=>{const r=cell.closest('td').getBoundingClientRect();return x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;})||null;}
+ function render(table,{state,week,resize}){
+  const domain=window.ScheduleDomain,tasks=domain.tasks(state),last=domain.addDays(week,6);
+  for(const row of table.querySelectorAll('tbody tr')){
+   const cells=[...row.querySelectorAll('.ov-cell')];if(cells.length!==7)continue;
+   const person=cells[0].dataset.pid,items=[];
+   for(const cell of cells)for(const block of cell.querySelectorAll('.ov-block')){
+    const task=tasks.get(block.dataset.orderId);const start=task?task.start:block.dataset.date,end=task?task.end:start;
+    items.push({block,task,start:Math.max(0,(Date.parse(start)-Date.parse(week))/86400000),end:Math.min(6,(Date.parse(end)-Date.parse(week))/86400000)});
+   }
+   // Render a clipped continuation from the previous week without storing a second task.
+   for(const task of tasks.values())if(task.personId===person&&task.start<week&&task.end>=week){
+    const block=document.createElement('div');block.className='ov-block structured-entry';
+    Object.assign(block.dataset,{gid:task.group,idx:task.index,pid:person,date:task.date,orderId:task.entry.orderId,note:task.entry.note});
+    block.innerHTML=window.ScheduleStructuredEditor.compactCardHtml(task.entry);
+    const color=window.ScheduleStructuredEditor.projectColor(task.entry.projectName);block.style.cssText=`--project-accent:${color};background:${color}25;border-left:3px solid ${color}`;
+    items.push({block,task,start:0,end:Math.min(6,(Date.parse(task.end)-Date.parse(week))/86400000)});
+   }
+   if(!items.length)continue;
+   for(const {block}of items)block.addEventListener('click',event=>{if(typeof window.selectScheduleBlock==='function')window.selectScheduleBlock(block,event);});
+   // Legacy notes use the original flex column: one card fills the column while
+   // multiple cards share its height. Empty timeline lanes must not create gaps.
+   if(items.every(item=>!item.task)){
+    row.classList.add('legacy-flex-row');
+    const height=Math.max(60,...cells.map(cell=>cell.scrollHeight));
+    for(const cell of cells)if(!cell.classList.contains('timeoff-cell'))cell.style.height=height+'px';
+    continue;
+   }
+   const layout=lanes(items),count=Math.max(...layout.map(item=>item.lane))+1;
+   cells.forEach(cell=>{if(cell.classList.contains('timeoff-cell'))return;cell.replaceChildren();cell.classList.remove('cell-empty');for(let lane=0;lane<count;lane++){const slot=document.createElement('div');slot.className='schedule-lane';slot.dataset.lane=lane;cell.appendChild(slot);}});
+   for(const item of layout){
+    const slot=cells[item.start]?.querySelector(`[data-lane="${item.lane}"]`);if(!slot)continue;
+    slot.appendChild(item.block);item.block.classList.add('timeline-block');
+    const accent=item.block.style.getPropertyValue('--project-accent').trim();
+    // Opaque fills prevent neighbouring cross-day lanes showing through. Give
+    // new cards stronger project colour without changing legacy card colours.
+    if(/^#[0-9a-f]{6}$/i.test(accent)){const strength=item.block.classList.contains('structured-entry')?.32:.15;const opaque='#'+[1,3,5].map(offset=>Math.round(parseInt(accent.slice(offset,offset+2),16)*strength+255*(1-strength)).toString(16).padStart(2,'0')).join('');item.block.style.setProperty('background',opaque,'important');}
+    item.block.style.width=(cells[item.end].getBoundingClientRect().right-cells[item.start].getBoundingClientRect().left-8)+'px';
+    if(item.task?.entry.schemaVersion===2){
+     item.block.classList.add('resizable-task');
+     for(const side of ['start','end']){const handle=document.createElement('button');handle.type='button';handle.className='task-resize task-resize-'+side;handle.setAttribute('aria-label',side==='start'?'拖动调整开始日期':'拖动调整结束日期');
+      handle.addEventListener('mousedown',event=>{event.stopPropagation();event.preventDefault();if(event.button!==0)return;
+       let target=side==='start'?item.task.start:item.task.end;
+       const original=target,oldLeft=item.block.style.left,oldWidth=item.block.style.width;
+       const label=document.createElement('span');label.className='task-range-preview';item.block.appendChild(label);item.block.classList.add('task-resizing');
+       const move=event=>{const col=columnAt(cells,event.clientX);if(col<0)return;const day=domain.addDays(week,col);target=side==='start'?(day>item.task.end?item.task.end:day):(day<item.task.start?item.task.start:day);const start=side==='start'?target:item.task.start,end=side==='end'?target:item.task.end;
+        const first=Math.max(0,(Date.parse(start)-Date.parse(week))/86400000),last=Math.min(6,(Date.parse(end)-Date.parse(week))/86400000);
+        item.block.style.left=(cells[first].getBoundingClientRect().left-cells[item.start].getBoundingClientRect().left)+'px';
+        item.block.style.width=(cells[last].getBoundingClientRect().right-cells[first].getBoundingClientRect().left-8)+'px';label.textContent=start.slice(5)+' → '+end.slice(5);};
+       const cleanup=()=>{document.removeEventListener('mousemove',move,true);document.removeEventListener('mouseup',up,true);document.removeEventListener('keydown',cancel,true);label.remove();item.block.classList.remove('task-resizing');item.block.style.left=oldLeft;item.block.style.width=oldWidth;};
+       const cancel=event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();cleanup();}};
+       const up=()=>{cleanup();if(target!==original)resize(item.task,side,target);};
+       document.addEventListener('mousemove',move,true);document.addEventListener('mouseup',up,true);
+       document.addEventListener('keydown',cancel,true);
+      });item.block.appendChild(handle);
+     }
+    }
+   }
+   const height=Math.max(60,...layout.map(item=>item.block.scrollHeight+8));
+   for(let lane=0;lane<count;lane++)for(const cell of cells){const slot=cell.querySelector(`[data-lane="${lane}"]`);if(slot)slot.style.height=height+'px';}
+   for(const item of fillBands(layout,count)){
+    item.block.style.top=((item.topBand-item.lane)*height)+'px';
+    item.block.style.height=((item.bottomBand-item.topBand+1)*height-6)+'px';
+   }
+  }
+ }
+ return {lanes,fillBands,columnAt,cellAt,render};
+});

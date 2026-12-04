@@ -9,6 +9,10 @@ const {
   DingTalkClient,
   NotificationDispatcher,
 } = require('./lib/dingtalk-notifier');
+const { DingTalkDirectory } = require('./lib/dingtalk-directory');
+const PrimaryVideos=require('./lib/video-catalog');
+const ScheduleDomain = require('./public/js/schedule-domain');
+const {validateManagementTransition}=require('./lib/management-policy');
 const {
   shanghaiParts,
   buildDailyVacancyPayload,
@@ -67,11 +71,98 @@ const presenceSessions = new Map();
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '10mb' }));
+const { DingTalkAuth, loadAuthBindings } = require('./lib/dingtalk-auth');
+const dingtalkAuth = new DingTalkAuth({
+  enabled: /^(1|true|yes)$/i.test(process.env.DINGTALK_LOGIN_REQUIRED || ''),
+  getClient: () => dingtalkClient,
+  corpId: process.env.DINGTALK_CORP_ID || '',
+  redirectUri: process.env.DINGTALK_LOGIN_REDIRECT_URI || 'http://localhost:3477/auth/dingtalk/callback',
+  bindings: loadAuthBindings(process.env.DINGTALK_LOGIN_BINDINGS_FILE),
+  resolveUser: id => store.getUserById(id),
+  directoryCall: (route, body) => dingtalkDirectory.call(route, body),
+});
+dingtalkAuth.mount(app);
 app.use((req, res, next) => {
   if (req.path === '/' || req.path.endsWith('.html')) {
     res.setHeader('Cache-Control', 'no-store');
   }
   next();
+});
+let feishuLocalSync = null;
+let localPreviewScenario=['today','before','after'].includes(process.env.LOCAL_PREVIEW_SCENARIO)?process.env.LOCAL_PREVIEW_SCENARIO:'today';
+const localPreviewEnabled=!DATABASE_URL&&process.env.LOCAL_LAUNCH_PREVIEW==='true';
+function scheduleNow(){return new Date(localPreviewEnabled&&localPreviewScenario!=='today'?(localPreviewScenario==='before'?'2026-12-07T13:59:00+08:00':'2026-12-07T14:01:00+08:00'):Date.now());}
+app.get('/js/rollout-config.js',(req,res)=>{res.set('Cache-Control','no-store').type('application/javascript').send('globalThis.ScheduleRolloutConfig='+JSON.stringify({startDate:process.env.SCHEDULE_V2_START_DATE||'',localPreview:localPreviewEnabled,scenario:localPreviewScenario,now:localPreviewEnabled&&localPreviewScenario!=='today'?scheduleNow().toISOString():null})+';');});
+app.post('/api/local-preview/scenario',(req,res)=>{if(!localPreviewEnabled)return res.sendStatus(404);if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))return res.sendStatus(403);if(!['today','before','after'].includes(req.body.scenario))return res.status(400).json({error:'Invalid scenario'});localPreviewScenario=req.body.scenario;res.json({ok:true,scenario:localPreviewScenario});});
+app.get('/js/project-catalog.js', (req, res, next) => {
+  if (!feishuLocalSync) return next();
+  const projects = feishuLocalSync.projects();
+  if (!projects.length) return next();
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('application/javascript').send('globalThis.ScheduleProjectCatalog = ' + JSON.stringify(projects) + ';globalThis.ScheduleProjectMatches='+JSON.stringify(feishuLocalSync.projectMatches?.()||{})+';');
+});
+app.get('/api/feishu-sync/status', (req, res) => res.json({ ok: true, ...(feishuLocalSync ? feishuLocalSync.status() : { mode: 'disabled' }) }));
+app.get('/api/projects', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, projects: feishuLocalSync ? feishuLocalSync.projects() : null,matches:feishuLocalSync?.projectMatches?.()||{} });
+});
+app.post('/api/projects/match',async(req,res)=>{try{if(!await authorizedAccount(req.body.actor))return res.status(403).json({ok:false,error:'请先选择姓名'});if(!feishuLocalSync)return res.status(503).json({ok:false,error:'项目同步未启用'});const matches=feishuLocalSync.matchProject(req.body.sourceName,req.body.projectId);feishuLocalSync.observe(await store.getState());res.json({ok:true,matches});}catch(error){res.status(400).json({ok:false,error:error.message});}});
+let lastFeishuRetry=0;
+app.post('/api/feishu-sync/retry',async(req,res)=>{if(!await authorizedAccount(req.body.actor))return res.status(403).json({ok:false,error:'请先选择姓名'});if(!feishuLocalSync)return res.status(503).json({ok:false,error:'飞书同步未启用'});if(Date.now()-lastFeishuRetry<30000)return res.status(429).json({ok:false,error:'请稍候30秒再重试'});lastFeishuRetry=Date.now();for(const job of Object.values(feishuLocalSync.state.jobs))job.due=Date.now();feishuLocalSync.persist();feishuLocalSync.schedule();res.json({ok:true,...feishuLocalSync.status()});});
+let lastManualProjectRefresh=0;
+app.post('/api/projects/refresh', async (req,res) => {
+  if(!feishuLocalSync) return res.status(503).json({ok:false,error:'项目同步未启用'});
+  if(!await authorizedAccount(req.body.actor)) return res.status(403).json({ok:false,error:'请先登录'});
+  try {
+    const cached=Date.now()-lastManualProjectRefresh<60000;
+    const previousProjects=feishuLocalSync.state.projects||[];
+    const projects=cached?feishuLocalSync.state.projects:await feishuLocalSync.refreshProjects();
+    if(!cached) lastManualProjectRefresh=Date.now();
+    res.setHeader('Cache-Control','no-store');
+    res.json({ok:true,projects,matches:feishuLocalSync.projectMatches?.()||{},updated:feishuLocalSync.state.projectUpdated,cached,summary:require('./lib/project-refresh-summary').projectRefreshSummary(previousProjects,projects)});
+  } catch(error) {res.status(502).json({ok:false,error:'飞书项目更新失败，已保留原列表，请稍后重试'});}
+});
+app.get('/api/videos',async(req,res,next)=>{try{const state=await store.getState(),catalog=PrimaryVideos.reconcileCatalog(state.videoCatalog||feishuLocalSync?.state.videos||{},state);res.json({ok:true,videos:Object.values(catalog).filter(video=>!video.deletedAt&&(feishuLocalSync?feishuLocalSync.sameProject(video,req.query.projectId,req.query.projectName):PrimaryVideos.sameProject(video,req.query.projectId,req.query.projectName))&&video.name.includes(String(req.query.query||'').trim())).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,30)});}catch(error){next(error);}});
+app.post('/api/structured-orders/:id/void-initial',async(req,res,next)=>{
+  try {
+    const actor=await authorizedAccount(req.body?.actor);
+    if(!actor?.isPermissionAdmin)return res.status(403).json({ok:false,error:'只有管理员可以作废初稿'});
+    if(!feishuLocalSync)return res.status(503).json({ok:false,error:'视频目录未启用'});
+    const state=await store.getState(),task=ScheduleDomain.tasks(state).get(req.params.id);
+    if(!task||task.entry.schemaVersion!==2||task.entry.taskType!=='剪辑')return res.status(400).json({ok:false,error:'只能作废新格式初稿剪辑单'});
+    const target=['schedules',task.week,task.group,task.personId+'_'+task.date],before=readPath(state,target),remaining=before.value.filter(entry=>entry.orderId!==task.entry.orderId);
+    const mutationId='void-initial-'+crypto.randomUUID();
+    const historyEntries=normalizeHistoryEntries([{id:mutationId,opId:mutationId,ts:nowIso(),user:actor.name,week:task.week,person:task.personName,personId:task.personId,date:task.date,groupId:task.group,action:'delete',content:'管理员作废初稿：'+task.entry.note,voidedInitial:task.entry}]);
+    const result=await store.applyPatch({mutationId,changes:[{path:target,before,after:remaining.length?{exists:true,value:remaining}:{exists:false}}],historyEntries});
+    if(result.conflicts.length)return res.status(409).json({ok:false,error:'排班已更新，请刷新后重试'});
+    for(const asset of Object.values(feishuLocalSync.state.videos))if(asset.initialOrderId===task.entry.orderId){delete asset.initialOrderId;delete asset.initialItemId;delete asset.initialGrade;delete asset.initialPoints;delete asset.ruleId;delete asset.productType;}
+    feishuLocalSync.persist();feishuLocalSync.observe(result.state);
+    return res.json({ok:true,state:result.state});
+  }catch(error){next(error);}
+});
+app.post('/api/videos', async (req, res, next) => {
+  try {
+
+    const actor=await authorizedAccount(req.body.actor);
+    if (!actor) return res.status(403).json({ ok: false, error: '请先登录' });
+    const video=await mutatePrimaryVideos(catalog=>PrimaryVideos.registerVideo(catalog,{...req.body,creatorId:actor.id,matchesProject:(video,id,name)=>feishuLocalSync?feishuLocalSync.sameProject(video,id,name):PrimaryVideos.sameProject(video,id,name)}));res.json({ok:true,video});
+  } catch (error) { res.status(400).json({ ok: false, error: error.message }); }
+});
+app.post('/api/videos/:id/manage',async(req,res)=>{
+  try {
+    const actor=await authorizedAccount(req.body.actor);if(!actor)return res.status(403).json({ok:false,error:'请先登录'});
+
+
+    const video=await mutatePrimaryVideos((catalog,snapshot)=>PrimaryVideos.manageVideo(catalog,req.params.id,{actor,name:req.body.name,remove:req.body.remove===true,snapshot}));if(feishuLocalSync){const key='asset:'+video.id;feishuLocalSync.state.jobs[key]={kind:'asset',videoId:video.id,remove:req.body.remove===true,due:Date.now()+60000,attempts:0};feishuLocalSync.persist();feishuLocalSync.schedule();}
+    res.json({ok:true,video});
+  }catch(error){res.status(400).json({ok:false,error:error.message});}
+});
+app.post('/api/video-evidence', express.raw({ type: 'application/octet-stream', limit: '10mb' }), async (req, res) => {
+  try {
+    if (!feishuLocalSync?.saveEvidence) return res.status(503).json({ ok: false, error: '凭证服务未启用' });
+    if (!await authorizedAccount({ id: req.query.actorId, name: req.query.actorName })) return res.status(403).json({ ok: false, error: '请先登录' });
+    res.json({ ok: true, file: feishuLocalSync.saveEvidence(req.body, req.query.name) });
+  } catch (error) { res.status(400).json({ ok: false, error: error.message }); }
 });
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -111,7 +202,7 @@ function shanghaiDateParts(now = new Date()) {
   );
 }
 
-function scheduleWeekKeyForShanghai(now = new Date()) {
+function scheduleWeekKeyForShanghai(now = scheduleNow()) {
   const parts = shanghaiDateParts(now);
   const localDate = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)));
   const day = localDate.getUTCDay();
@@ -129,13 +220,13 @@ function currentWeekKeyForShanghai(now = new Date()) {
   return `${localDate.getUTCFullYear()}-${String(localDate.getUTCMonth() + 1).padStart(2, '0')}-${String(localDate.getUTCDate()).padStart(2, '0')}`;
 }
 
-function isScheduleWeekOpenForShanghai(now = new Date()) {
+function isScheduleWeekOpenForShanghai(now = scheduleNow()) {
   const parts = shanghaiDateParts(now);
   const day = new Date(Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day))).getUTCDay();
   return day !== 1 || Number(parts.hour) >= SCHEDULE_OPEN_HOUR_SHANGHAI;
 }
 
-function scheduleWriteBoundaryForShanghai(now = new Date()) {
+function scheduleWriteBoundaryForShanghai(now = scheduleNow()) {
   const scheduleWeek = new Date(`${scheduleWeekKeyForShanghai(now)}T00:00:00Z`);
   if (!isScheduleWeekOpenForShanghai(now)) scheduleWeek.setUTCDate(scheduleWeek.getUTCDate() - 7);
   return scheduleWeek.toISOString().slice(0, 10);
@@ -160,8 +251,8 @@ function futureScheduleWeeksFromChanges(changes, boundary = scheduleWriteBoundar
 function normalizeAccountPermissions(source, name = '') {
   const isAdmin = isPermissionAdminName(name);
   return {
-    canScoreRadar: isAdmin || source?.canScoreRadar === true || source?.can_score_radar === true,
-    canManageRadarFields: isAdmin || source?.canManageRadarFields === true || source?.can_manage_radar_fields === true,
+    canScoreRadar: isAdmin,
+    canManageRadarFields: isAdmin,
   };
 }
 
@@ -264,6 +355,7 @@ function loadSeed() {
 
 function editableState(source) {
   const result = {};
+  if(source?.videoCatalog!==undefined)result.videoCatalog=cloneJson(source.videoCatalog);
   for (const key of EDITABLE_ROOTS) {
     if (source && source[key] !== undefined) result[key] = cloneJson(source[key]);
   }
@@ -288,7 +380,7 @@ function validatePath(rawPath) {
     }
     return segment;
   });
-  if (!EDITABLE_ROOTS.has(result[0])) throw new Error('patch root is not editable');
+  if (!EDITABLE_ROOTS.has(result[0])) { const error=new Error('patch root is not editable');error.scheduleValidation=true;throw error; }
   return result;
 }
 
@@ -385,6 +477,23 @@ async function insertHistoryEntries(client, entries) {
   );
 }
 
+async function mutatePrimaryVideos(mutator,notify=true){
+ for(let attempt=0;attempt<5;attempt++){
+  const state=await store.getState(),catalog=PrimaryVideos.reconcileCatalog(state.videoCatalog||feishuLocalSync?.state.videos||{},state);
+  const value=mutator(catalog,state);
+  if(JSON.stringify(catalog)===JSON.stringify(state.videoCatalog))return value;
+  const result=await store.applyPatch({mutationId:'video-catalog-'+crypto.randomUUID(),changes:[{path:['videoCatalog'],before:readPath(state,['videoCatalog']),after:{exists:true,value:catalog}}],historyEntries:[],notificationBatches:[],releaseCandidates:[]});
+  if(result.conflicts.length)continue;
+  if(notify&&feishuLocalSync)try{feishuLocalSync.observe(result.state);}catch(error){console.error('[feishu-local-enqueue]',error.message);}
+  return value;
+ }
+ throw Error('视频目录已被更新，请重试');
+}
+function validateScheduleState(before,after){
+  try {const catalog=before.videoCatalog!==undefined?PrimaryVideos.reconcileCatalog(before.videoCatalog,before):after.videoCatalog||feishuLocalSync?.state.videos;ScheduleDomain.validateTransition(before,after,{videos:catalog,rules:require('./public/js/score-rules')});}
+  catch(error){error.scheduleValidation=true;throw error;}
+}
+
 function applyChanges(currentData, changes) {
   const nextData = cloneJson(currentData);
   const conflicts = [];
@@ -401,6 +510,7 @@ function applyChanges(currentData, changes) {
     }
     writePath(nextData, change.path, change.after);
   }
+  if (!conflicts.length){validateScheduleState(currentData, nextData);if(nextData.videoCatalog)nextData.videoCatalog=PrimaryVideos.reconcileCatalog(nextData.videoCatalog,nextData);}
   return { nextData, conflicts };
 }
 
@@ -450,7 +560,7 @@ class FileStore {
     return { _revision: this.revision, _updated: this.updatedAt };
   }
 
-  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [] }) {
+  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition }) {
     return this.withLock(async () => {
       if (this.mutations.has(mutationId)) {
         return { duplicate: true, state: await this.getState(), conflicts: [], groupNotificationWake: false };
@@ -459,6 +569,7 @@ class FileStore {
       if (result.conflicts.length) {
         return { duplicate: false, state: await this.getState(), conflicts: result.conflicts, groupNotificationWake: false };
       }
+      authorizeTransition?.(this.document,result.nextData);
       this.document = result.nextData;
       this.history.push(...historyEntries);
       if (this.history.length > MAX_HISTORY) this.history = this.history.slice(-MAX_HISTORY);
@@ -474,12 +585,17 @@ class FileStore {
     });
   }
 
-  async replaceState(next, expectedRevision) {
+  async replaceState(next, expectedRevision, authorizeTransition) {
     return this.withLock(async () => {
       if (Number(expectedRevision) !== this.revision) {
         return { conflict: true, state: await this.getState() };
       }
-      this.document = editableState(next);
+      const nextDocument = editableState(next);
+      if(this.document.videoCatalog!==undefined)nextDocument.videoCatalog=cloneJson(this.document.videoCatalog);
+      authorizeTransition?.(this.document,nextDocument);
+      validateScheduleState(this.document, nextDocument);
+      if(nextDocument.videoCatalog)nextDocument.videoCatalog=PrimaryVideos.reconcileCatalog(nextDocument.videoCatalog,nextDocument);
+      this.document = nextDocument;
       this.revision += 1;
       this.updatedAt = nowIso();
       await this.persist();
@@ -876,13 +992,13 @@ class PostgresStore {
     return { ...this.meta };
   }
 
-  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [] }) {
+  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition }) {
     return this.withWriteLock(() => this.applyPatchLocked({
-      mutationId, changes, historyEntries, notificationBatches, releaseCandidates,
+      mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition,
     }));
   }
 
-  async applyPatchLocked({ mutationId, changes, historyEntries, notificationBatches, releaseCandidates }) {
+  async applyPatchLocked({ mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition }) {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -904,6 +1020,7 @@ class PostgresStore {
         return { duplicate: false, state: cloneJson(currentState), conflicts: result.conflicts, groupNotificationWake: false };
       }
 
+      authorizeTransition?.(editableState(currentState),result.nextData);
       const updated = await client.query(
         `UPDATE app_state
          SET data = $1::jsonb, revision = revision + 1, updated_at = NOW()
@@ -954,11 +1071,16 @@ class PostgresStore {
     }
   }
 
-  async replaceState(next, expectedRevision) {
-    return this.withWriteLock(() => this.replaceStateLocked(next, expectedRevision));
+  async replaceState(next, expectedRevision, authorizeTransition) {
+    return this.withWriteLock(() => this.replaceStateLocked(next, expectedRevision, authorizeTransition));
   }
 
-  async replaceStateLocked(next, expectedRevision) {
+  async replaceStateLocked(next, expectedRevision, authorizeTransition) {
+    const current = await this.readStateFromDb();
+    if (Number(current._revision) !== Number(expectedRevision)) return { conflict: true, state: current };
+    next={...next,videoCatalog:PrimaryVideos.reconcileCatalog(current.videoCatalog||{},next)};
+    authorizeTransition?.(current,editableState(next));
+    validateScheduleState(current, editableState(next));
     const updated = await this.pool.query(
       `UPDATE app_state
        SET data = $1::jsonb, revision = revision + 1, updated_at = NOW()
@@ -1430,11 +1552,25 @@ class PostgresStore {
 
 const seed = loadSeed();
 const store = DATABASE_URL ? new PostgresStore(DATABASE_URL, seed) : new FileStore(seed);
+const {UserSupportStore,mountUserSupport}=require('./lib/user-support');
+const userSupport=new UserSupportStore({file:path.join(path.dirname(DB_PATH),'user-support.json'),pool:store.pool});
+mountUserSupport(app,{support:userSupport,authorize:authorizedAccount});
 const dingtalkClient = new DingTalkClient({
   clientId: process.env.DINGTALK_CLIENT_ID,
   clientSecret: process.env.DINGTALK_CLIENT_SECRET,
   robotCode: process.env.DINGTALK_ROBOT_CODE,
 });
+const dingtalkDirectory = new DingTalkDirectory({
+  client: dingtalkClient,
+  rootDeptId: process.env.DINGTALK_DIRECTORY_ROOT_DEPT_ID || 679021886,
+  cacheMs: process.env.DINGTALK_DIRECTORY_CACHE_MS || 6 * 60 * 60 * 1000,
+});
+if (dingtalkDirectory.configured) {
+  const directoryWarmup = setTimeout(() => {
+    dingtalkDirectory.refresh().catch(error => console.error('[dingtalk-directory]', error.message));
+  }, 0);
+  if (typeof directoryWarmup.unref === 'function') directoryWarmup.unref();
+}
 const notificationDispatcher = new NotificationDispatcher({
   store,
   client: dingtalkClient,
@@ -1523,6 +1659,7 @@ app.post('/api/state/patch', async (req, res, next) => {
     const historyEntries = normalizeHistoryEntries(req.body.historyEntries || []);
     const futureScheduleWeeks = futureScheduleWeeksFromChanges(changes);
     let actor = null;
+    if(changes.some(c=>['internalPeople','externalPeople','weekPeople','personRadarFields','personRadarScores'].includes(c.path[0])))actor=await authorizedAccount(req.body.actor);
     if (futureScheduleWeeks.length) {
       actor = await authorizedAccount(req.body && req.body.actor);
       if (!actor || !actor.isPermissionAdmin) {
@@ -1546,7 +1683,8 @@ app.post('/api/state/patch', async (req, res, next) => {
       if (!actor || (radarScoreChange && !actor.permissions.canScoreRadar)) {
         if (radarScoreChange) deniedRoots.push('personRadarScores');
       }
-      if (deniedRoots.length) {
+      const externalCleanupOnly=radarScoreChange&&!radarFieldChange&&changes.every(change=>change.path[0]!=='personRadarScores'||(change.path.length===2&&change.after?.exists===false));
+      if (deniedRoots.length&&!externalCleanupOnly) {
         return res.status(403).json({
           ok: false,
           error: 'radar permission denied',
@@ -1574,6 +1712,7 @@ app.post('/api/state/patch', async (req, res, next) => {
       ? releaseCandidatesFromHistory(historyEntries, currentWeekKeyForShanghai())
       : [];
     const result = await store.applyPatch({
+      authorizeTransition:(before,after)=>validateManagementTransition(before,after,actor),
       mutationId, changes, historyEntries, notificationBatches, releaseCandidates,
     });
     if (result.conflicts.length) {
@@ -1590,6 +1729,9 @@ app.post('/api/state/patch', async (req, res, next) => {
     if (!result.duplicate && result.groupNotificationWake) {
       groupNotificationDispatcher.wake(DINGTALK_GROUP_RELEASE_DELAY_MS);
     }
+    if (feishuLocalSync && !result.duplicate) {
+      try { feishuLocalSync.observe(result.state); } catch (error) { console.error('[feishu-local-enqueue]', error.message); }
+    }
     return res.json({ ok: true, state: result.state, duplicate: result.duplicate });
   } catch (error) {
     if (/invalid patch/.test(error.message)) {
@@ -1605,8 +1747,12 @@ app.post('/api/state', async (req, res, next) => {
     if (!Number.isFinite(Number(req.body && req.body._revision))) {
       return res.status(428).json({ ok: false, error: 'revision required', state: await store.getState() });
     }
-    const result = await store.replaceState(req.body, Number(req.body._revision));
+    const actor=await authorizedAccount(req.body.actor);
+    const result = await store.replaceState(req.body, Number(req.body._revision),(before,after)=>validateManagementTransition(before,after,actor));
     if (result.conflict) return res.status(409).json({ ok: false, error: 'conflict', state: result.state });
+    if (feishuLocalSync) {
+      try { feishuLocalSync.observe(result.state); } catch (error) { console.error('[feishu-local-enqueue]', error.message); }
+    }
     return res.json({ ok: true, ...result.state });
   } catch (error) {
     return next(error);
@@ -1621,6 +1767,30 @@ app.post('/api/user/identify', async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+// Directory selection is a convenience identity, NOT OAuth or proof of account ownership.
+const identitySearchWindows = new Map();
+app.get('/api/identity/search', async (req,res,next) => {
+  const now=Date.now(),ip=req.ip;
+  for(const [key,value]of identitySearchWindows)if(value.until<=now)identitySearchWindows.delete(key);
+  const budget=identitySearchWindows.get(ip)||{count:0,until:now+60000};
+  if(budget.count++>=60||identitySearchWindows.size>1000)return res.status(429).json({ok:false,error:'查询过于频繁，请稍后再试'});
+  identitySearchWindows.set(ip,budget);
+  const query=String(req.query.q||'').trim().slice(0,100);
+  if(!query)return res.json({ok:true,people:[]});
+  try{res.set('Cache-Control','no-store');res.json({ok:true,people:await dingtalkDirectory.search(query,20)});}catch(_){res.status(503).json({ok:false,error:'部门通讯录暂不可用，请稍后重试'});}
+});
+app.post('/api/user/select', async(req,res,next)=>{
+  try{
+    const userId=String(req.body?.userId||'').trim();
+    if(!userId||userId.length>128)return res.status(400).json({ok:false,error:'请从通讯录选择本人姓名'});
+    if(!dingtalkDirectory.refreshedAt||Date.now()-dingtalkDirectory.refreshedAt>=dingtalkDirectory.cacheMs)await dingtalkDirectory.refresh();
+    const person=dingtalkDirectory.people.find(person=>person.userId===userId);
+    if(!person)return res.status(400).json({ok:false,error:'该姓名不在当前部门通讯录，请重新选择'});
+    const user=await store.identify(person.name);
+    res.set('Cache-Control','no-store');res.json({ok:true,user:{...user,directoryPerson:person}});
+  }catch(_){res.status(503).json({ok:false,error:'部门通讯录暂不可用，请稍后重试'});}
 });
 
 app.get('/api/admin/users', async (req, res, next) => {
@@ -1679,6 +1849,24 @@ app.get('/api/admin/dingtalk-notifications', async (req, res, next) => {
       bindings,
       recent,
     });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.post('/api/dingtalk-directory/refresh',async(req,res)=>{
+  try{if(!await authorizedAccount(req.body.actor))return res.status(403).json({ok:false,error:'请先选择姓名'});const result=await dingtalkDirectory.refreshManually();res.setHeader('Cache-Control','no-store');res.json({ok:true,...result,...dingtalkDirectory.status()});}
+  catch(error){res.status(502).json({ok:false,error:'通讯录更新失败，已保留原缓存，请稍后重试'});}
+});
+app.get('/api/dingtalk-directory/search', async (req, res, next) => {
+  try {
+    const actor = await authorizedAccount({ id: req.query.actorId, name: req.query.actorName });
+    if (!actor) return res.status(403).json({ ok: false, error: 'signed-in account required' });
+    const query = String(req.query.q || '').trim();
+    if (!query) return res.json({ ok: true, people: [], ...dingtalkDirectory.status() });
+    const people = await dingtalkDirectory.search(query, req.query.limit);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ ok: true, people, ...dingtalkDirectory.status() });
   } catch (error) {
     return next(error);
   }
@@ -1834,12 +2022,37 @@ app.get('*', (req, res) => {
 app.use((error, req, res, next) => {
   console.error('[request]', error);
   if (res.headersSent) return next(error);
+  if(error.status===403)return res.status(403).json({ok:false,error:error.message});
+  if(error.scheduleValidation)return res.status(400).json({ok:false,error:error.message});
   return res.status(500).json({ ok: false, error: 'internal error' });
 });
 
 let server;
 async function start() {
   await store.init();
+  if(process.env.FEISHU_SYNC_ENABLED==='true'){
+    if(!DATABASE_URL||process.env.FEISHU_LOCAL_SYNC==='true'||process.env.FEISHU_LOCAL_OFFLINE==='true')throw Error('Production Feishu sync requires Postgres and forbids local/test adapters');
+    const {FeishuProductionSync}=require('./lib/feishu-production-sync');
+    feishuLocalSync=await FeishuProductionSync.create({pool:store.pool,appId:process.env.FEISHU_APP_ID,appSecret:process.env.FEISHU_APP_SECRET,getSnapshot:()=>store.getState()});
+    feishuLocalSync.observe(await store.getState());
+    await feishuLocalSync.durable();
+    feishuLocalSync.onProjectsRefreshed=async()=>feishuLocalSync.observe(await store.getState());
+    if(!feishuLocalSync.state.projects.length||Date.now()-feishuLocalSync.state.projectUpdated>6*3600000)await feishuLocalSync.refreshProjects();
+    feishuLocalSync.schedule();
+  }
+  if (process.env.FEISHU_LOCAL_SYNC === 'true' || process.env.FEISHU_LOCAL_OFFLINE === 'true') {
+    const { FeishuEfficiencySync } = require('./lib/feishu-efficiency');
+    const offline=process.env.FEISHU_LOCAL_OFFLINE==='true';
+    feishuLocalSync = new FeishuEfficiencySync({ directory: path.join(path.dirname(DB_PATH), offline?'feishu-offline':'feishu-efficiency-test'), cli: process.env.FEISHU_LOCAL_CLI, databaseUrl: DATABASE_URL,
+      ...(offline?{runner:async()=>{throw Error('离线验收禁止外部飞书调用');}}:{}) });
+    if(offline){feishuLocalSync.schedule=()=>{};feishuLocalSync.projects=()=>feishuLocalSync.state.projects;feishuLocalSync.refreshProjects=async()=>feishuLocalSync.state.projects;const status=feishuLocalSync.status.bind(feishuLocalSync);feishuLocalSync.status=()=>({...status(),mode:'offline-preview-no-external-writes'});}
+    if((await store.getState()).videoCatalog===undefined)await mutatePrimaryVideos(()=>{},false);
+    feishuLocalSync.observe(await store.getState());
+    feishuLocalSync.onProjectsRefreshed=async()=>feishuLocalSync.observe(await store.getState());
+    feishuLocalSync.projects();
+    feishuLocalSync.projectTimer = setInterval(() => feishuLocalSync.projects(), 6 * 3600000);
+    feishuLocalSync.projectTimer.unref();
+  }
   await notificationDispatcher.start();
   await groupNotificationDispatcher.start();
   await dailyVacancyScheduler.start();
@@ -1849,6 +2062,7 @@ async function start() {
 }
 
 async function shutdown(signal) {
+  if (feishuLocalSync) feishuLocalSync.close();
   console.log(`[shutdown] ${signal}`);
   notificationDispatcher.close();
   groupNotificationDispatcher.close();

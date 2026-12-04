@@ -1,0 +1,11 @@
+function schedulePreviewNow(){return new Date(!window.ScheduleVirtualTutorial&&window.ScheduleRolloutConfig?.now||Date.now());}
+document.addEventListener('DOMContentLoaded',()=>{
+ const config=window.ScheduleRolloutConfig||{};if(window.ScheduleVirtualTutorial||!config.startDate)return;
+ const notice=document.createElement('aside');notice.id='rolloutNotice';notice.className='rollout-notice';notice.setAttribute('aria-label','排班公告');
+ const label=document.createElement('strong');label.className='rollout-notice-label';label.textContent='排班公告';notice.append(label);
+ const viewport=document.createElement('div');viewport.className='rollout-notice-viewport';viewport.tabIndex=0;viewport.title='悬停或聚焦可暂停滚动';const track=document.createElement('div');track.className='rollout-notice-track';
+ const text=document.createElement('span');text.textContent='老师们，新版排班来啦！12月7日14:00开放填写12月14日起的新版排班；12月13日及以前照旧，不用补录制作老师的新版绩效。　｜　小组表退休啦，大家统一在总表安排任务！排班会关联制作老师的绩效，请按实际任务填写；任务取消及时删除，转交就拖到实际执行老师名下，最终分数由人工复核。　｜　视频名称很重要：先搜索已有视频，找不到再新增，别给同一条视频起两个名字哦！同一视频只下一次剪辑单，后续请下修改单，跨天制作可拉长原排班块。　｜　第一次用也别慌，右下角「使用指引」带你上手；遇到问题点「问题反馈」，一起把排班填清楚、把制作老师的绩效算明白！';const duplicate=text.cloneNode(true);duplicate.setAttribute('aria-hidden','true');track.append(text,duplicate);viewport.append(track);notice.append(viewport);
+ if(config.localPreview){const label=document.createElement('label');label.textContent='本地上线预演：';const select=document.createElement('select');select.id='previewScenario';for(const [value,name]of [['today','今天（新版尚未开放）'],['before','12月7日13:59（开放前）'],['after','12月7日14:01（开放后）']])select.add(new Option(name,value));select.value=config.scenario||'today';select.onchange=async()=>{select.disabled=true;try{const result=await fetch('/api/local-preview/scenario',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scenario:select.value})});if(!result.ok)throw Error('预演切换失败');location.reload();}catch(error){select.disabled=false;alert(error.message);}};label.append(select);notice.append(label);}
+ document.body.prepend(notice);
+ const measure=()=>{text.style.minWidth=duplicate.style.minWidth=viewport.clientWidth+'px';track.style.animationDuration=Math.max(48,text.getBoundingClientRect().width/45)+'s';};measure();if(typeof ResizeObserver!=='undefined')new ResizeObserver(measure).observe(viewport);
+});

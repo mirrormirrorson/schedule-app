@@ -11,6 +11,15 @@ function seedState() {
   };
 }
 
+test('primary video catalogue persists in the same PostgreSQL state transaction without new polling',async()=>{
+ let payload,queries=0;
+ const client={async query(sql,params){queries++;if(/SELECT revision, updated_at FROM app_state/.test(sql))return {rows:[{revision:7,updated_at:new Date()}],rowCount:1};if(/SELECT revision FROM mutations/.test(sql))return {rows:[],rowCount:0};if(/UPDATE app_state/.test(sql)){payload=JSON.parse(params[0]);return {rows:[{revision:8,updated_at:new Date()}],rowCount:1};}return {rows:[],rowCount:1};},release(){}};
+ const pool={connect:async()=>client,query:client.query,end:async()=>{}},store=new PostgresStore('postgresql://localhost/test',{}, {pool});
+ store.setStateCache({...seedState(),videoCatalog:{}});store.lastMutationCleanupAt=Date.now();
+ const result=await store.applyPatch({mutationId:'catalog-transaction',changes:[{path:['videoCatalog'],before:{exists:true,value:{}},after:{exists:true,value:{v:{id:'v',name:'视频',projectId:'p'}}}}],historyEntries:[]});
+ assert.equal(payload.videoCatalog.v.name,'视频');assert.equal(result.state.videoCatalog.v.id,'v');const count=queries;await store.getState();await store.getMeta();assert.equal(queries,count);
+});
+
 test('cached state, users and history do not query Postgres', async () => {
   let queryCount = 0;
   const pool = {

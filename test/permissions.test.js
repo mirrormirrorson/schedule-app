@@ -107,7 +107,7 @@ test('protected admins manage account permissions while regular users cannot', a
     }),
   });
   assert.equal(updated.response.status, 200);
-  assert.equal(updated.payload.user.permissions.canScoreRadar, true);
+  assert.equal(updated.payload.user.permissions.canScoreRadar, false);
   assert.equal(updated.payload.user.permissions.canManageRadarFields, false);
 
   const protectedDelete = await jsonRequest(`${base}/api/admin/users/${admin.id}`, {
@@ -161,7 +161,7 @@ test('server rejects radar patches without the matching account capability', asy
   const refreshed = await identify('评分测试用户');
   const allowed = await jsonRequest(`${base}/api/state/patch`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutationId: 'm_allowed_score_1', changes: scoreChange, actor: refreshed }),
+    body: JSON.stringify({ mutationId: 'm_allowed_score_1', changes: scoreChange, actor: admin }),
   });
   assert.equal(allowed.response.status, 200);
   assert.equal(allowed.payload.state.personRadarScores.p1.rf1, 8);
@@ -188,9 +188,12 @@ test('server rejects radar patches without the matching account capability', asy
     }),
   });
   const fullyAuthorized = await identify('评分测试用户');
+  assert.equal(fullyAuthorized.permissions.canManageRadarFields,false);
+  const stillDenied=await jsonRequest(`${base}/api/state/patch`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mutationId:'m_old_grant_still_denied',changes:fieldChange,actor:fullyAuthorized})});
+  assert.equal(stillDenied.response.status,403);
   const allowedField = await jsonRequest(`${base}/api/state/patch`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mutationId: 'm_allowed_field_1', changes: fieldChange, actor: fullyAuthorized }),
+    body: JSON.stringify({ mutationId: 'm_allowed_field_1', changes: fieldChange, actor: admin }),
   });
   assert.equal(allowedField.response.status, 200);
   assert.equal(allowedField.payload.state.personRadarFields.at(-1).name, '权限测试');

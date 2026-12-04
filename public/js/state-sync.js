@@ -12,6 +12,7 @@ let serverRevision = 0;
 let lastServerData = null;
 let syncInFlight = false;
 let syncRequested = false;
+let syncRejected = false;
 let syncRetryTimer = null;
 let pendingHistoryEntries = [];
 let inFlightHistoryEntries = [];
@@ -20,7 +21,6 @@ let saveStatusKind = 'loading';
 let currentWeek = null; // 由 bootstrap.js 在全部功能脚本加载后初始化
 let activeGroupId = null;
 let weekActiveGroup = {}; // 记每周围活跃小组，切回来时恢复
-let ovConditionMode = false; // 总览表着色模式：false=按小组, true=按条件
 
 // 选区
 let sel = null;        // { r1, c1, r2, c2 }  主选区
@@ -66,7 +66,7 @@ function setSaveStatus(kind, text) {
   const labels = {
     loading: '正在读取',
     saving: '正在保存',
-    saved: '已保存',
+    saved: '排班已保存',
     unsaved: '未保存',
     offline: '未保存（已存本机）',
     conflict: '存在冲突',
@@ -76,6 +76,7 @@ function setSaveStatus(kind, text) {
   el.title = kind === 'saved'
     ? '修改已经写入服务器数据库'
     : '请保持页面打开，等待保存完成';
+  if(kind==='saved'&&typeof refreshFeishuSyncStatus==='function')refreshFeishuSyncStatus();
 }
 
 function readPersistentOutbox() {
@@ -404,6 +405,7 @@ function newMutationId() {
 }
 
 function requestSync() {
+  syncRejected = false;
   syncRequested = true;
   writePersistentOutbox();
   setSaveStatus(navigator.onLine ? 'saving' : 'offline');
@@ -448,7 +450,7 @@ async function handleSyncConflict(payload, sentHistory) {
 }
 
 async function drainSyncQueue() {
-  if (syncInFlight || !lastServerData) return;
+  if (syncInFlight || !lastServerData || syncRejected) return;
   syncInFlight = true;
   setSaveStatus('saving');
   try {
@@ -561,7 +563,7 @@ async function drainSyncQueue() {
       if (!res.ok || !payload.state) {
         pendingHistoryEntries = sentHistory.concat(pendingHistoryEntries);
         inFlightHistoryEntries = [];
-        throw new Error(payload.error || 'save failed');
+        const error=new Error(payload.error || '保存请求未通过');error.httpStatus=res.status;error.rejected=res.status>=400&&res.status<500;throw error;
       }
       inFlightHistoryEntries = [];
 
@@ -586,7 +588,8 @@ async function drainSyncQueue() {
       }
     }
   } catch (error) {
-    toast('网络异常，修改已保存在本机，正在重试');
+    if(error.rejected){syncRejected=true;syncRequested=false;writePersistentOutbox();setSaveStatus('unsaved','保存未通过（已保留本机）');toast('保存未通过：'+error.message+'。已停止自动重试，修改仍在本机。');return;}
+    toast(error.httpStatus?'保存服务异常（'+error.httpStatus+'），修改已保存在本机，正在重试':'网络异常，修改已保存在本机，正在重试');
     writePersistentOutbox();
     setSaveStatus('offline');
     syncRequested = true;
@@ -601,13 +604,16 @@ async function drainSyncQueue() {
       clearPersistentOutbox();
       setSaveStatus('saved');
     }
-    if (syncRequested && !syncRetryTimer) drainSyncQueue();
+    if (!syncRejected && syncRequested && !syncRetryTimer) drainSyncQueue();
   }
 }
 
 function startPolling() {
   if (pollingTimer) clearInterval(pollingTimer);
+  let pingInFlight=false;
   pollingTimer = setInterval(async () => {
+    if(document.hidden||pingInFlight)return;
+    pingInFlight=true;
     try {
       const res = await fetch(`${API_BASE}/api/ping`);
       if (res.ok) {
@@ -625,12 +631,12 @@ function startPolling() {
       }
     } catch(e) {
       if (hasPendingSync()) setSaveStatus('offline');
-    }
+    } finally {pingInFlight=false;}
   }, 3000);
 }
 
 window.addEventListener('online', () => {
-  if (hasPendingSync()) {
+  if (hasPendingSync()&&!syncRejected) {
     setSaveStatus('saving');
     requestSync();
   }

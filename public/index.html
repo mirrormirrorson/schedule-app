@@ -8,6 +8,10 @@
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
 <link rel="stylesheet" href="/css/app.css?v=account-permissions-20260803">
 <link rel="stylesheet" href="/css/enhancements.css">
+<link rel="stylesheet" href="/css/production-form.css">
+<link rel="stylesheet" href="/css/user-support.css">
+<link rel="stylesheet" href="/css/onboarding-tour.css">
+<link rel="stylesheet" href="/css/rollout.css">
 </head>
 <body>
 
@@ -51,11 +55,15 @@
     <span id="undoHint" style="font-size:12px;color:var(--text2);margin-right:8px;"></span>
     <span id="userGreeting" title="点击切换用户" style="font-size:13px;font-weight:600;color:var(--text);margin-right:6px;cursor:pointer;user-select:none;" onclick="openUserMenu()">　</span>
     <button class="btn btn-g" onclick="openManageModal()">⚙ 管理</button>
+
+
     <button class="btn" onclick="openHistoryDrawer()">🕘 查看修改记录</button>
+    <span id="feishuSyncStatus" class="save-status" role="status" aria-live="polite">飞书：读取状态中</span>
     <button class="btn" onclick="copyImageToClipboard()">📋 复制图片</button>
   </div>
 </div>
 
+<nav class="page-help-links" aria-label="帮助与反馈"><button type="button" onclick="replayUserGuide()">使用指引</button><button type="button" onclick="openFeedbackForm()">问题反馈</button></nav>
 <div class="main">
   <div class="group-tabs" id="groupTabs"></div>
 
@@ -84,9 +92,6 @@
   <div id="overviewPanel" style="display:none">
     <div class="stats-row" id="statsRow"></div>
     <div id="overviewColors" style="margin-bottom:8px;font-size:12px;color:var(--text2)"></div>
-    <div id="overviewModeToggle" style="margin-bottom:8px;display:none;">
-      <button class="btn" id="ovModeBtn" onclick="toggleOverviewMode()" style="font-size:11px;padding:4px 12px;">🎨 按条件着色</button>
-    </div>
     <div class="table-card">
       <div class="table-wrap">
         <table class="schedule-table" id="overviewTable"></table>
@@ -101,17 +106,17 @@
     <div class="manage-head">
       <div>
         <h3>排班设置</h3>
-        <p>维护人员、小组、条件样式和页面主题</p>
+        <p>维护人员与页面主题；排班按项目自动配色</p>
       </div>
       <button class="btn manage-close" onclick="closeManageModal()" aria-label="关闭管理">✕</button>
     </div>
     <div class="manage-tabs" id="manageTabs">
       <button class="mtab active" onclick="switchManageTab('people')">👤 人员</button>
       <button class="mtab" onclick="switchManageTab('groups')">👥 小组</button>
-      <button class="mtab" onclick="switchManageTab('conditions')">🎨 条件</button>
       <button class="mtab" onclick="switchManageTab('theme')">🖌 主题</button>
       <button class="mtab" id="permissionManageTab" style="display:none" onclick="switchManageTab('permissions')">🔐 权限</button>
       <button class="mtab" id="dingtalkManageTab" style="display:none" onclick="switchManageTab('dingtalk')">🔔 钉钉通知</button>
+      <button class="mtab" id="feedbackManageTab" style="display:none" onclick="switchManageTab('feedback')">问题反馈</button>
     </div>
     <p style="font-size:11px;color:var(--text2);margin-bottom:12px;" id="manageHint">常用人员模板，新周初始化用；不影响已有各周。</p>
 
@@ -149,7 +154,7 @@
           <button class="btn btn-p" onclick="addRadarField()">添加字段</button>
         </div>
         <div class="radar-field-list" id="radarFieldList"></div>
-        <p class="radar-field-note">建议设置 3–8 个字段；每项满分 10 分。仅张雅镜、林俊凯可修改字段和人员评分。</p>
+        <p class="radar-field-note">建议设置 3–8 个字段；每项满分 10 分。仅张雅镜、林俊凯、简慧仪可修改字段和人员评分。</p>
       </div>
     </div>
 
@@ -168,39 +173,6 @@
       </div>
     </div>
 
-    <!-- Tab: 条件格式 -->
-    <div class="manage-panel" id="panelConditions" style="display:none">
-      <div class="condition-builder">
-        <div class="condition-builder-head">
-          <div>
-            <h4>新增高亮规则</h4>
-            <p>排班内容包含关键词时自动着色，总览和小组表都会生效。</p>
-          </div>
-          <div class="selected-color">
-            <span id="selectedCondSwatch"></span>
-            <code id="selectedCondHex">#ef4444</code>
-          </div>
-        </div>
-        <div class="condition-input-row">
-          <input type="text" id="newCondText" placeholder="例如：急、拍摄、剪辑、请假" onkeydown="if(event.key==='Enter' && !event.isComposing)addConditionRule()">
-          <button class="btn btn-p" onclick="addConditionRule()">添加规则</button>
-        </div>
-        <div class="condition-palette-head">
-          <strong>选择高亮颜色</strong>
-          <label class="custom-color-btn">
-            <input type="color" id="customCondColor" value="#ef4444" oninput="setCustomCondColor(this.value)">
-            自定义颜色
-          </label>
-        </div>
-        <div class="color-style-tabs" id="colorSeriesBtns"></div>
-        <div class="condition-color-grid" id="presetColors"></div>
-      </div>
-      <div class="condition-list-head">
-        <div><strong>已有规则</strong><span>点击规则文字或铅笔可修改</span></div>
-        <span id="conditionRuleCount">0 条</span>
-      </div>
-      <div id="conditionRulesList"></div>
-    </div>
 
     <!-- Tab: 主题 -->
     <div class="manage-panel" id="panelTheme" style="display:none">
@@ -230,6 +202,7 @@
       </div>
     </div>
 
+    <div class="manage-panel" id="panelFeedback" style="display:none"><div class="manage-section-head"><h4>问题反馈</h4><button class="btn" onclick="loadFeedbackPanel()">刷新</button></div><p id="feedbackMessage" role="status"></p><div id="feedbackList"></div><button id="feedbackMore" class="btn" hidden onclick="loadFeedbackPanel(false)">加载更多反馈</button></div>
     <div class="manage-footer">
       <span>所有修改都会显示在顶部保存状态中</span>
       <button class="btn btn-p" onclick="closeManageModal()">完成</button>
@@ -238,8 +211,16 @@
 </div>
 
 <script src="/js/state-sync.js" defer></script>
-<script src="/js/work-calendar.js" defer></script>
+<script src="/js/rollout-config.js" defer></script>
+<script src="/js/rollout-policy.js" defer></script>
+<script src="/js/rollout-ui.js" defer></script>
+<script src="/js/work-calendar.js?v=2027-official" defer></script>
 <script src="/js/grid-clipboard.js" defer></script>
+<script src="/js/project-catalog.js" defer></script>
+<script src="/js/score-rules.js" defer></script>
+<script src="/js/schedule-domain.js" defer></script>
+<script src="/js/schedule-spans.js" defer></script>
+<script src="/js/structured-schedule.js?v=card-lines-20261123" defer></script>
 <script src="/js/schedule-core.js" defer></script>
 <script src="/js/management.js" defer></script>
 <script src="/js/view-export.js" defer></script>
@@ -247,7 +228,11 @@
 <script src="/js/permissions.js" defer></script>
 <script src="/js/dingtalk-notifications.js" defer></script>
 <script src="/js/presence.js" defer></script>
+<script src="/js/onboarding-tour.js" defer></script>
+<script src="/js/onboarding-virtual-host.js" defer></script>
+<script src="/js/user-support.js" defer></script>
 <script src="/js/bootstrap.js" defer></script>
+<script src="/js/feishu-sync-status.js" defer></script>
 <div id="historyOverlay" class="hd-overlay" onclick="if(event.target===this)closeHistoryDrawer()"></div>
 <aside id="historyDrawer" class="hd-drawer">
   <div class="hd-head">
@@ -270,6 +255,30 @@
   <button type="button" role="menuitem" onclick="runCellContextAdd()"><span>＋</span>新增排班</button>
   <button type="button" role="menuitem" id="cellContextTimeOff" onclick="runCellContextTimeOff()"><span>☁</span>请假</button>
   <button type="button" role="menuitem" onclick="runCellContextHistory()"><span>◷</span>查看历史记录</button>
+</div>
+<div class="modal-overlay structured-overlay" id="structuredScheduleModal" style="display:none">
+  <div class="structured-modal" role="dialog" aria-modal="true" aria-labelledby="structuredScheduleTitle">
+    <header class="structured-modal-head">
+      <div><h3 id="structuredScheduleTitle" data-role="title">新增排班单</h3><p data-role="context"></p></div>
+      <button class="btn" type="button" onclick="ScheduleStructuredEditor.closeEditor()" aria-label="关闭">✕</button>
+    </header>
+    <div class="structured-modal-body" data-role="body"></div>
+    <footer class="structured-modal-foot">
+      <span class="structured-error" data-role="error"></span>
+      <button class="btn" type="button" onclick="ScheduleStructuredEditor.closeEditor()">取消</button>
+      <button class="btn btn-p" type="button" onclick="ScheduleStructuredEditor.saveEditor()">保存排班</button>
+    </footer>
+  </div>
+</div>
+<div class="modal-overlay structured-overlay" id="difficultyGuideModal" style="display:none" onclick="if(event.target===this)ScheduleStructuredEditor.closeGuide()">
+  <div class="structured-guide-modal" role="dialog" aria-modal="true" aria-labelledby="difficultyGuideTitle">
+    <header class="structured-modal-head">
+      <div><h3 id="difficultyGuideTitle">如何判定难度升级？</h3><p>按制作内容、实际承担工序及升档条件判断。</p></div>
+      <button class="btn" type="button" onclick="ScheduleStructuredEditor.closeGuide()" aria-label="关闭">✕</button>
+    </header>
+    <div class="structured-guide-body" data-role="guide-content"></div>
+    <footer class="structured-modal-foot"><span>拍摄按半天／全天核算；同一人同一天合并基础积分，不重复计分。</span><button class="btn btn-p" type="button" onclick="ScheduleStructuredEditor.closeGuide()">知道了</button></footer>
+  </div>
 </div>
 <script src="/js/background.js" defer></script>
 </body>

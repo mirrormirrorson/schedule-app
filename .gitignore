@@ -7,3 +7,5 @@ tmp-calendar-leave-preview/
 !.env.example
 .neon-*
 production-backups/
+outputs/
+tmp-*/
