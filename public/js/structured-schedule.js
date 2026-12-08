@@ -210,6 +210,10 @@
     return `<option value="" disabled hidden${selected ? ' selected' : ''}>${escapeHtml(text)}</option>`;
   }
 
+  function ruleOptionHtml(rule, selected) {
+    return `<option value="${escapeHtml(rule.id)}"${rule.id === selected ? ' selected' : ''}><span class="rule-option-content">${escapeHtml(rule.content)}</span><span class="rule-option-score">　${escapeHtml(rule.grade)} · ${escapeHtml(rule.score)} 分</span></option>`;
+  }
+
   function compactCardHtml(entry) {
     const normalized = normalizeEntry(entry);
     const pending = normalized.projectSource === 'temporary';
@@ -217,7 +221,7 @@
     const lines = summary(normalized).split('\n');
     const workLines=fullForm(normalized)?lines.slice(1,-1):lines.slice(1);
     return `<div class="structured-card-title">${escapeHtml(lines[0])}${pending ? '<span class="structured-card-badge pending">待同步</span>' : ''}</div>` +
-      `<div class="structured-card-names">${workLines.map(line=>`<div class="structured-card-work">${escapeHtml(line)}</div>`).join('')}</div>` +
+      `<div class="structured-card-names">${workLines.map(line=>{const match=normalized.schemaVersion===2&&line.match(/^([拍剪改]\d+)(.*)$/u);return `<div class="structured-card-work">${match?`<span class="structured-card-count">${escapeHtml(match[1])}</span>${escapeHtml(match[2])}`:escapeHtml(line)}</div>`;}).join('')}</div>` +
       (!fullForm(normalized) ? '' : `<div class="structured-card-contact">${escapeHtml(lines.at(-1))}</div>`) +
       (unconfirmed ? '<div class="structured-card-warning">待确认视频名称</div>' : '');
   }
@@ -236,7 +240,7 @@
     const expectedInput = `<label class="revision-estimate">预计修改时间（小时）<span class="revision-hours-stepper"><button type="button" data-action="hoursLess" data-index="${index}" aria-label="预计时间减少0.5小时">−</button><input type="number" min="0.1" step="any" data-action="expectedHours" data-index="${index}" value="${item.expectedHours || ''}" placeholder="如 0.5"><button type="button" data-action="hoursMore" data-index="${index}" aria-label="预计时间增加0.5小时">＋</button></span></label>`;
     const typeControl = editorState.entry.schemaVersion===2 ? '' : `<label>制作类型<select data-action="productionType" data-index="${index}">${placeholderOption('请选择制作类型',!item.productionType)}${optionHtml(PRODUCTION_TYPES, item.productionType)}</select></label>`;
     const removeControl = `<button type="button" class="video-remove" data-action="remove" data-index="${index}" aria-label="删除第${index + 1}项制作"${editorState.entry.items.length === 1 ? ' disabled' : ''}>×</button>`;
-    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}<label>制作内容<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${RULES.filter(rule => rule.productType === (shooting ? '拍摄' : item.productType)).map(rule => `<option value="${rule.id}"${rule.id === item.ruleId ? ' selected' : ''}>${escapeHtml(rule.content)}</option>`).join('')}</select></label><label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label><label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)}` : '—'}</output></label><label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || '—')}</output></label></div>`;
+    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}<label>制作内容<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${RULES.filter(rule => rule.productType === (shooting ? '拍摄' : item.productType)).map(rule => ruleOptionHtml(rule,item.ruleId)).join('')}</select></label><label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label><label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)}` : '—'}</output></label><label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || '—')}</output></label></div>`;
     if(!item.productionType) return `<article class="structured-item video-work-item" data-item-index="${index}"><div class="video-type-only">${typeControl}${removeControl}</div></article>`;
     if(shooting) return `<article class="structured-item video-work-item shooting-work-item" data-item-index="${index}"><div class="shooting-top-row${external ? ' external-shooting-row' : ''}">${typeControl}${videoInput}${meta}${removeControl}</div></article>`;
     return `<article class="structured-item video-work-item ${revision ? 'revision-work-item work-revision' : 'work-editing'}" data-item-index="${index}">
@@ -890,6 +894,7 @@
     projectColor,
     configureProjectColors,
     compactCardHtml,
+    ruleOptionHtml,
     projectCandidates,
     RULES,
     openEditor,

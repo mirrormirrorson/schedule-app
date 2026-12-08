@@ -16,6 +16,14 @@ function weekDates(monday) {
 function wsKey() { return fmtFull(currentWeek); }
 function skey(personId, dateStr) { return `${personId}_${dateStr}`; }
 let selectedScheduleBlock=null;
+function overviewCellForEvent(event) {
+  const table = document.getElementById('overviewTable');
+  const anchor = event.target.closest('#overviewTable .ov-cell');
+  if (event.target.closest('#overviewTable .timeline-block') && window.ScheduleSpans) {
+    return window.ScheduleSpans.cellAt(table, event.clientX, event.clientY) || anchor;
+  }
+  return anchor;
+}
 function selectScheduleBlock(block,event={}){
  document.querySelectorAll('#overviewTable .task-selected').forEach(el=>el.classList.remove('task-selected'));
  if(event.ctrlKey||event.metaKey||event.shiftKey){selectedScheduleBlock=null;return;}
@@ -1633,7 +1641,7 @@ document.addEventListener('mousedown', function(e) {
 
   // ===== 总览表单元格 =====
   // 必须用 .ov-cell 而不是 [data-pid]，否则点击小组块时会拿到没有 data-r/data-c 的块元素
-  const ovCell = e.target.closest('#overviewTable .ov-cell');
+  const ovCell = overviewCellForEvent(e);
   if (ovCell && activeGroupId === '__overview__') {
     const pid = ovCell.dataset.pid;
     const date = ovCell.dataset.date;

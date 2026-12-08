@@ -672,7 +672,7 @@ function openCellContextMenu(event, context) {
 
 document.addEventListener('contextmenu', event => {
   if (event.target.closest('textarea, input, select')) return;
-  const cell = event.target.closest('#editTable .cell, #overviewTable .ov-cell');
+  const cell = event.target.closest('#overviewTable') ? overviewCellForEvent(event) : event.target.closest('#editTable .cell');
   if (!cell) return;
   const person = weekPeople().find(item => item.id === cell.dataset.pid);
   const date = cell.dataset.date || '';

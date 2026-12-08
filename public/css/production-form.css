@@ -1,9 +1,8 @@
 /* Production worksheet: explicit rows, scoped to this dialog. */
 .schedule-table thead th { z-index:50; }
 .schedule-table thead th:first-child { z-index:51; }
-.schedule-table .ov-block, .schedule-table .et-block,
-.schedule-table .ov-block *, .schedule-table .et-block *,
-.schedule-export .ov-block, .schedule-export .ov-block * { color:#c62828!important; }
+.schedule-table .structured-card-count,
+.schedule-export .structured-card-count { color:#c62828;font-weight:750; }
 #structuredScheduleModal .structured-floating-results {
   position:fixed;inset:auto;margin:0;box-sizing:border-box;
   z-index:4000;overflow:auto;overscroll-behavior:contain;
@@ -166,6 +165,10 @@
   #structuredScheduleModal select option:hover { background:#f0f5fb; }
   #structuredScheduleModal select option:checked { background:#e7f0fa; color:#285c8c; font-weight:500; }
   #structuredScheduleModal select option::checkmark { color:#3977a7; }
+  #structuredScheduleModal select[data-action=ruleId]::picker(select) { min-width:min(560px,calc(100vw - 32px));max-width:calc(100vw - 32px); }
+  #structuredScheduleModal select[data-action=ruleId] option { display:flex;align-items:center;gap:24px; }
+  #structuredScheduleModal .rule-option-content { flex:1; }
+  #structuredScheduleModal .rule-option-score { margin-left:auto;flex-shrink:0;white-space:nowrap;color:#26715a;font-weight:700; }
 }
 
 /* Handbook: category colors carry meaning, not decoration. */

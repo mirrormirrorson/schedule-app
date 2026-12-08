@@ -49,10 +49,11 @@ test('pasting one block stages an append, keeps target siblings, and always runs
   }
 });
 
-test('header is above selected/resizing cards and block text is red in screen and image export', () => {
+test('header remains above selected/resizing cards; only new count labels are red', () => {
   const css = fs.readFileSync(path.join(__dirname, '../public/css/production-form.css'), 'utf8');
   assert.match(css, /\.schedule-table thead th \{ z-index:50;/);
   assert.match(css, /\.schedule-table thead th:first-child \{ z-index:51;/);
-  assert.match(css, /\.schedule-export \.ov-block \* \{ color:#c62828!important;/);
+  assert.match(css, /\.schedule-export \.structured-card-count \{ color:#c62828;/);
+  assert.doesNotMatch(css, /\.schedule-table \.ov-block \*/);
   assert.match(source, /function copySelection\(\) \{\s*if \(copySelectedScheduleBlock\(\)\) return;/);
 });
