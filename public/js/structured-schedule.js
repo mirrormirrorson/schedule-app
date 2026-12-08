@@ -11,6 +11,10 @@
   let videoDialogState=null;
   function adjustRevisionHours(value,delta){return Math.max(0,Math.round(((Number(value)||0)+delta)*100)/100);}
   const PRODUCT_TYPES = ['剪辑', 'AE动效', 'AI类', '拍摄'];
+  function selectableRules(productType,selectedId='') {
+    return RULES.filter(rule=>rule.productType===productType&&(!rule.retired||rule.id===selectedId));
+  }
+  function currentRuleId(id) {return RULES.find(rule=>rule.id===id)?.retired?id+'-v2':id;}
   const DIFFICULTIES = ['无难度', '一级', '二级', '三级'];
   const SCORE_MAP = {
     无难度: { grade: 'D', score: 1 },
@@ -190,7 +194,7 @@
       copiedFromOrderId: original.orderId,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      items: original.items.map(item => ({ ...item, id: uid('vi'), videoId:item.videoId, shootingVideos:item.shootingVideos?.map(video=>({...video})), evidence: [], actualHours: 0, nameConfirmed: false })),
+      items: original.items.map(item => ({ ...item, ruleId:item.productionType==='修改'?item.ruleId:currentRuleId(item.ruleId), id: uid('vi'), videoId:item.videoId, shootingVideos:item.shootingVideos?.map(video=>({...video})), evidence: [], actualHours: 0, nameConfirmed: false })),
     });
     copy.note = summary(copy);
     return copy;
@@ -232,6 +236,7 @@
   }
 
   function renderItem(item, index, canAdminOverride) {
+    // Old orders keep their locked SKU; new choices only show the current catalogue.
     const external = !fullForm(editorState.entry), revision = item.productionType === '修改', shooting = item.productionType === '拍摄';
     const rule = RULES.find(rule => rule.id === item.ruleId);
     const grade = rule?.grade;
@@ -240,7 +245,7 @@
     const expectedInput = `<label class="revision-estimate">预计修改时间（小时）<span class="revision-hours-stepper"><button type="button" data-action="hoursLess" data-index="${index}" aria-label="预计时间减少0.5小时">−</button><input type="number" min="0.1" step="any" data-action="expectedHours" data-index="${index}" value="${item.expectedHours || ''}" placeholder="如 0.5"><button type="button" data-action="hoursMore" data-index="${index}" aria-label="预计时间增加0.5小时">＋</button></span></label>`;
     const typeControl = editorState.entry.schemaVersion===2 ? '' : `<label>制作类型<select data-action="productionType" data-index="${index}">${placeholderOption('请选择制作类型',!item.productionType)}${optionHtml(PRODUCTION_TYPES, item.productionType)}</select></label>`;
     const removeControl = `<button type="button" class="video-remove" data-action="remove" data-index="${index}" aria-label="删除第${index + 1}项制作"${editorState.entry.items.length === 1 ? ' disabled' : ''}>×</button>`;
-    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}<label>制作内容<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${RULES.filter(rule => rule.productType === (shooting ? '拍摄' : item.productType)).map(rule => ruleOptionHtml(rule,item.ruleId)).join('')}</select></label><label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label><label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)}` : '—'}</output></label><label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || '—')}</output></label></div>`;
+    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}<label>制作内容<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${selectableRules(shooting ? '拍摄' : item.productType,item.ruleId).map(rule => ruleOptionHtml(rule,item.ruleId)).join('')}</select></label><label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label><label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)}` : '—'}</output></label><label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || '—')}</output></label></div>`;
     if(!item.productionType) return `<article class="structured-item video-work-item" data-item-index="${index}"><div class="video-type-only">${typeControl}${removeControl}</div></article>`;
     if(shooting) return `<article class="structured-item video-work-item shooting-work-item" data-item-index="${index}"><div class="shooting-top-row${external ? ' external-shooting-row' : ''}">${typeControl}${videoInput}${meta}${removeControl}</div></article>`;
     return `<article class="structured-item video-work-item ${revision ? 'revision-work-item work-revision' : 'work-editing'}" data-item-index="${index}">
@@ -342,7 +347,7 @@
     item.videoId = video.id; item.videoName = video.name; item.nameConfirmed = true;
     item.ratingLocked=Boolean(video.initialOrderId);
     item.referenceLocked=Boolean(video.ruleId);if (video.ruleId && !item.manualScore) {
-      item.productType = video.productType; updateItem(index, 'ruleId', video.ruleId);
+      item.productType = video.productType; updateItem(index, 'ruleId', item.productionType==='剪辑'&&!video.initialOrderId?currentRuleId(video.ruleId):video.ruleId);
       renderEditor(); showEditorError(''); return;
     }
     const input = document.querySelector(`#structuredScheduleModal [data-action="videoName"][data-index="${index}"]`);
@@ -750,7 +755,7 @@
     if (!modal) return;
     const content = modal.querySelector('[data-role="guide-content"]');
     const tones = { '剪辑':'editing', 'AE动效':'motion', 'AI类':'ai', '拍摄':'shooting' };
-    content.innerHTML = `<nav class="guide-product-tabs">${['全部',...PRODUCT_TYPES].map(product => `<button type="button" data-guide-product="${product}" class="${product === activeProduct ? 'active' : ''}">${product}</button>`).join('')}</nav><p class="guide-principle">按实际承担的制作内容判档，不只看时长。修改记录不重复计初稿分。</p>` + PRODUCT_TYPES.filter(product => activeProduct === '全部' || product === activeProduct).map(product => `<section class="guide-product-section guide-${tones[product]}"><header><h4>${product}</h4><span>${product === '拍摄' ? '半天 6 分 · 全天 9 分，同人同日合并核算' : '选择制作内容，对应基础档位与积分'}</span></header><div class="guide-table-scroll"><table><thead><tr><th>制作内容</th><th>难度 / 等级</th><th>基础分</th><th>预计时间</th><th>判定与升档条件</th><th>参考</th></tr></thead><tbody>${RULES.filter(rule => rule.productType === product).map(rule => `<tr><td><strong>${escapeHtml(rule.content)}</strong><small>${escapeHtml(rule.duration)}</small></td><td>${escapeHtml(rule.difficulty)}<span class="guide-grade grade-${rule.grade}">${rule.grade}</span></td><td class="guide-score">${rule.score}</td><td>${escapeHtml(product === '拍摄' ? rule.duration : rule.hours || '按项目确认')}</td><td class="guide-criteria">${escapeHtml(rule.standard)}<p><b>升档条件</b> ${escapeHtml(rule.upgrade)}</p></td><td>${rule.links.map((url,index) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">案例${index + 1}</a>`).join('<br>') || '—'}</td></tr>`).join('')}</tbody></table></div></section>`).join('');
+    content.innerHTML = `<nav class="guide-product-tabs">${['全部',...PRODUCT_TYPES].map(product => `<button type="button" data-guide-product="${product}" class="${product === activeProduct ? 'active' : ''}">${product}</button>`).join('')}</nav><p class="guide-principle">按实际承担的制作内容判档，不只看时长。修改记录不重复计初稿分。</p>` + PRODUCT_TYPES.filter(product => activeProduct === '全部' || product === activeProduct).map(product => `<section class="guide-product-section guide-${tones[product]}"><header><h4>${product}</h4><span>${product === '拍摄' ? '半天 6 分 · 全天 9 分，同人同日合并核算' : '选择制作内容，对应基础档位与积分'}</span></header><div class="guide-table-scroll"><table><thead><tr><th>制作内容</th><th>难度 / 等级</th><th>基础分</th><th>预计时间</th><th>判定与升档条件</th><th>参考</th></tr></thead><tbody>${RULES.filter(rule => !rule.retired && rule.productType === product).map(rule => `<tr><td><strong>${escapeHtml(rule.content)}</strong><small>${escapeHtml(rule.duration)}</small></td><td>${escapeHtml(rule.difficulty)}<span class="guide-grade grade-${rule.grade}">${rule.grade}</span></td><td class="guide-score">${rule.score}</td><td>${escapeHtml(product === '拍摄' ? rule.duration : rule.hours || '按项目确认')}</td><td class="guide-criteria">${escapeHtml(rule.standard)}<p><b>升档条件</b> ${escapeHtml(rule.upgrade)}</p></td><td>${rule.links.map((url,index) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">案例${index + 1}</a>`).join('<br>') || '—'}</td></tr>`).join('')}</tbody></table></div></section>`).join('');
     content.onclick = event => { const button = event.target.closest('[data-guide-product]'); if (button) openGuide(button.dataset.guideProduct); };
     modal.style.display = 'flex';
   }
@@ -897,6 +902,7 @@
     ruleOptionHtml,
     projectCandidates,
     RULES,
+    selectableRules,
     openEditor,
     getDraft: () => editorState ? JSON.parse(JSON.stringify(editorState.entry)) : null,
     closeEditor,

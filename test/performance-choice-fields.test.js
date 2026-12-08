@@ -5,7 +5,7 @@ const {performanceFields}=require('../lib/feishu-efficiency');
 test('all score rules fit one canonical single-select option and labels are not duplicated',()=>{
  for(const field of definitions){assert.equal(field.type,'select');assert.equal(field.multiple,false);assert.equal(new Set(field.options.map(option=>option.name)).size,field.options.length);}
  for(const rule of rules){assert.equal(choice('制作内容',rule.content),rule.content);assert.equal(choice('难度分级',rule.difficulty),rule.difficulty);assert.equal(choice('等级',rule.grade),rule.grade);}
- assert.deepEqual(definitions.find(field=>field.name==='等级').options.map(option=>option.name),['S','A','B','C','D','E']);
+ assert.deepEqual(definitions.find(field=>field.name==='等级').options.map(option=>option.name),['S','A','B','C','D','E','F']);
 });
 test('empty selections stay empty, multiple or unknown values never become new fake options',()=>{
  assert.equal(choice('等级',[]),null);assert.equal(choice('制作内容',undefined),null);assert.equal(choice('等级',['B','B']),'B');

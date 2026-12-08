@@ -89,9 +89,9 @@ test('difficulty guide exposes only requested columns and link-only case referen
   assert.ok(structured.DIFFICULTY_REFERENCE.every(row => !row[5] || /^https:\/\//.test(row[5])));
 });
 
-test('latest catalogue has six grade bands and scores differ within the same difficulty', () => {
+test('latest catalogue has seven grade bands and scores differ within the same difficulty', () => {
   const rules = structured.RULES;
-  assert.deepEqual([...new Set(rules.map(rule => rule.grade))].sort(), ['A','B','C','D','E','S']);
+  assert.deepEqual([...new Set(rules.filter(rule=>!rule.retired).map(rule => rule.grade))].sort(), ['A','B','C','D','E','F','S']);
   assert.equal(rules.find(rule => rule.id === 'rule-2').score, 1.5);
   assert.equal(rules.find(rule => rule.id === 'rule-6').score, 6);
   assert.equal(rules.find(rule => rule.id === 'rule-7').score, 9);
