@@ -1,4 +1,9 @@
 /* Production worksheet: explicit rows, scoped to this dialog. */
+.schedule-table thead th { z-index:50; }
+.schedule-table thead th:first-child { z-index:51; }
+.schedule-table .ov-block, .schedule-table .et-block,
+.schedule-table .ov-block *, .schedule-table .et-block *,
+.schedule-export .ov-block, .schedule-export .ov-block * { color:#c62828!important; }
 #structuredScheduleModal .structured-floating-results {
   position:fixed;inset:auto;margin:0;box-sizing:border-box;
   z-index:4000;overflow:auto;overscroll-behavior:contain;

@@ -948,7 +948,7 @@ async function readClipboardGrid() {
       // 如果系统剪贴板内容与当前内部 clipData 的拼接结果一致，优先使用内部 blockData 以保留独立块结构
       if (clipData && clipData.data && clipData.data.length) {
         if (ScheduleGridClipboard.clipboardTextMatches(clipData, text)) {
-          return { rows: clipData.rows, cols: clipData.cols, data: clipData.data, blockData: clipData.blockData, mask: clipData.mask };
+          return { rows: clipData.rows, cols: clipData.cols, data: clipData.data, blockData: clipData.blockData, mask: clipData.mask, kind: clipData.kind };
         }
       }
       const d = parseGridText(text);
@@ -956,11 +956,27 @@ async function readClipboardGrid() {
     }
   } catch (e) {}
   if (clipData && clipData.data && clipData.data.length) {
-    return { rows: clipData.rows, cols: clipData.cols, data: clipData.data, blockData: clipData.blockData, mask: clipData.mask };
+    return { rows: clipData.rows, cols: clipData.cols, data: clipData.data, blockData: clipData.blockData, mask: clipData.mask, kind: clipData.kind };
   }
   return null;
 }
+function copySelectedScheduleBlock() {
+  const selected = selectedScheduleBlock;
+  if (!selected) return false;
+  const entries = getEntries(selected.group, selected.personId, selected.date);
+  if (selected.invalidated || JSON.stringify(entries) !== selected.snapshot || !entries[selected.index]) {
+    selected.invalidated = true;
+    toast('排班已更新，请重新选择要复制的独立块');
+    return true;
+  }
+  const entry = JSON.parse(JSON.stringify(entries[selected.index]));
+  clipData = { kind: 'schedule-block', rows: 1, cols: 1, data: [[entryPlainText(entry)]], blockData: [[[entry]]], mask: [[true]] };
+  writeClipboardGrid(clipData);
+  toast('已复制 1 个独立块');
+  return true;
+}
 function copySelection() {
+  if (copySelectedScheduleBlock()) return;
   const isOv = activeGroupId === '__overview__';
   if (isOv) return copyOverviewSelection();
 
@@ -1087,9 +1103,10 @@ async function pasteToSelection() {
       const oldEntries = getEntries(groupId, person.id, dateStr);
       const oldVal = oldEntries.map(e => e.note).join('\n');
       if (srcBlocks && srcBlocks.length > 0) {
-        const newEntries = cloneEntriesForCopy(srcBlocks);
+        const copiedEntries = cloneEntriesForCopy(srcBlocks);
+        const newEntries = clip.kind === 'schedule-block' ? oldEntries.concat(copiedEntries) : copiedEntries;
         const newVal = newEntries.map(e => e.note).join('\n');
-        if (oldVal !== newVal) {
+        if (clip.kind === 'schedule-block' || oldVal !== newVal) {
           setEntries(groupId, person.id, dateStr, newEntries);
           changes.push({ personId: person.id, dateStr, groupId, oldVal: oldEntries, newVal: newEntries });
         }
@@ -1104,9 +1121,10 @@ async function pasteToSelection() {
       const oldEntries = getCellEntries(person.id, dateStr);
       const oldVal = oldEntries.map(e => e.note).join('\n');
       if (srcBlocks && srcBlocks.length > 0) {
-        const newEntries = cloneEntriesForCopy(srcBlocks);
+        const copiedEntries = cloneEntriesForCopy(srcBlocks);
+        const newEntries = clip.kind === 'schedule-block' ? oldEntries.concat(copiedEntries) : copiedEntries;
         const newVal = newEntries.map(e => e.note).join('\n');
-        if (oldVal !== newVal) {
+        if (clip.kind === 'schedule-block' || oldVal !== newVal) {
           setCellEntries(person.id, dateStr, newEntries);
           changes.push({ personId: person.id, dateStr, oldVal: oldEntries, newVal: newEntries });
         }

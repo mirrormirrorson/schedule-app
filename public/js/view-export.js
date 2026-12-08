@@ -121,6 +121,7 @@ function getExportCellView(personId, dateStr) {
 async function buildExportCanvas() {
   // 构建干净的导出表格
   const container = document.createElement('div');
+  container.className = 'schedule-export';
   container.style.cssText = 'position:fixed;left:-9999px;top:0;width:1350px;box-sizing:border-box;background:#fff;padding:20px 24px;font-family:"Microsoft YaHei",sans-serif;';
 
   const title = document.createElement('h2');
