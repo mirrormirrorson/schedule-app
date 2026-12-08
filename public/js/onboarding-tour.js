@@ -47,7 +47,7 @@
    {key:'undo',target:()=>d.querySelector('#undoHint'),title:'误操作？Ctrl+Z 撤销',text:'Ctrl+Z 撤销上一步；Ctrl+Y 重做。',manual:true},
    {key:'history',target:()=>d.querySelector('[onclick="openHistoryDrawer()"]'),title:'看谁改过：点“查看修改记录”',text:'这里查看操作人、时间和修改内容；右键日期格可看单格历史。',manual:true},
    {key:'leave',target:()=>d.querySelector('#overviewTable'),title:'请假：右键日期格 → 请假',text:'已有排期先移走或删除，再设请假。',manual:true},
-   {key:'sync',target:()=>d.querySelector('#feishuSyncStatus'),title:'保存成功后，还要检查飞书同步',text:"排班保存、飞书同步分别看状态。",manual:true},
+   {key:'sync',target:()=>d.querySelector('#feishuSyncStatus'),title:'排班保存后，核对制作老师的绩效',text:'正式排班后，点击“转跳绩效表”查看明细；悬停按钮可查看同步状态。',manual:true},
    {key:'image',target:()=>d.querySelector('[onclick="copyImageToClipboard()"]'),title:'发给同事？点击“复制图片”',text:'复制当前周完整排班图，直接粘贴到聊天。',manual:true},
    {key:'feedback',target:()=>d.querySelector('[onclick="openFeedbackForm()"]'),title:'遇到问题，可以点“问题反馈”',text:"遇到问题点这里，填写后提交。",manual:true},
    {key:'cleanup',target:()=>block()||d.querySelector('#saveStatus'),title:'最后：清理仅用于学习新增的排班',text:"快上手啦！学习用单记得选中后按 Delete 删除，真实任务可别误删哦。",finish:true}

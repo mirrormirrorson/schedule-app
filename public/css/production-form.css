@@ -1,4 +1,8 @@
 /* Production worksheet: explicit rows, scoped to this dialog. */
+.main { max-width:2200px;padding:20px 32px; }
+@media(max-width:800px){.main{padding:16px;}}
+.performance-table-link { display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap; }
+.performance-table-link.sync-error { border-color:#c62828;color:#a51f2a;background:#fff4f4; }
 .schedule-table thead th { z-index:50; }
 .schedule-table thead th:first-child { z-index:51; }
 .schedule-table .structured-card-count,
