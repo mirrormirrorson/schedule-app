@@ -52,3 +52,9 @@ test('historic duplicate initial orders do not multiply a transferred base score
  const state=snapshot('b'),other=entry();other.orderId='duplicate';other.items[0].id='duplicate-item';other.createdAt='2026-12-15T00:00:00Z';state.schedules['2026-12-14'].g['c_2026-12-17']=[other];
  const rows=Object.values(summarizeEfficiency(state,state.videoCatalog));assert.equal(rows.reduce((sum,r)=>sum+(r.points||0),0),6);assert.equal(rows.find(r=>r.teacher==='乙').points,6);assert.equal(rows.find(r=>r.teacher==='丙').points,0);
 });
+test('video metadata edits update base rating but retain already-filled final points and human remarks',async t=>{
+ const e=engine(t),state=snapshot('a');e.sync.observe(state);await e.flush();const remote=e.rows()[0];remote.fields['积分']=4.5;remote.fields['备注']='已人工复核';
+ const item=state.schedules['2026-12-14'].g['a_2026-12-17'][0].items[0];Object.assign(item,{ruleId:'rule-7',grade:'B',score:9});state.videoCatalog.v.metadataRevision=1;
+ e.sync.observe(state);await e.flush();assert.equal(remote.fields['积分'],4.5);assert.equal(remote.fields['备注'],'已人工复核');assert.equal(remote.fields['等级'],'B');
+ assert.equal(Object.values(e.sync.state.ledgerRows)[0].points,9);assert.equal(e.rows().length,1);
+});

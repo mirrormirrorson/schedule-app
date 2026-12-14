@@ -153,7 +153,22 @@ app.post('/api/videos/:id/manage',async(req,res)=>{
     const actor=await authorizedAccount(req.body.actor);if(!actor)return res.status(403).json({ok:false,error:'请先登录'});
 
 
-    const video=await mutatePrimaryVideos((catalog,snapshot)=>PrimaryVideos.manageVideo(catalog,req.params.id,{actor,name:req.body.name,remove:req.body.remove===true,snapshot}));if(feishuLocalSync){const key='asset:'+video.id;feishuLocalSync.state.jobs[key]={kind:'asset',videoId:video.id,remove:req.body.remove===true,due:Date.now()+60000,attempts:0};feishuLocalSync.persist();feishuLocalSync.schedule();}
+    if(req.body.remove!==true){
+      const state=await store.getState(),videoEdit={id:req.params.id,actor,name:req.body.name,ruleId:req.body.ruleId,reason:req.body.reason,expectedVersion:req.body.expectedVersion,now:nowIso()};
+      const plan=PrimaryVideos.planVideoEdit(state,req.params.id,videoEdit);
+      if(!plan.changed)return res.json({ok:true,video:plan.video,state});
+      const paths=[['videoCatalog']],seen=new Set();
+      for(const task of plan.edits){const target=['schedules',task.week,task.group,task.personId+'_'+task.date],key=JSON.stringify(target);if(!seen.has(key)){seen.add(key);paths.push(target);}}
+      const mutationId='video-info-'+crypto.randomUUID();
+      const description=v=>`${v.name}；制作内容：${require('./public/js/score-rules').find(r=>r.id===v.ruleId)?.content||'未选择'}；基础分：${v.score??'—'}`;
+      const change=plan.video.metadataEdit;
+      const historyEntries=normalizeHistoryEntries((plan.edits.length?plan.edits:[{}]).map((task,index)=>({id:mutationId+'-'+index,opId:mutationId,ts:nowIso(),user:actor.name,week:task.week||'',groupId:task.group||'',personId:task.personId||'',person:task.personName||'',date:task.date||'',action:'modify',content:'编辑视频信息：《'+plan.video.name+'》；原因：'+(change.reason||'更正信息'),detail:{old:description(change.before),new:description(change.after)},videoId:plan.video.id,videoMetadataEdit:change})));
+      const result=await store.applyPatch({mutationId,videoEdit,changes:paths.map(target=>({path:target,before:readPath(state,target),after:readPath(plan.state,target)})),historyEntries});
+      if(result.conflicts.length)return res.status(409).json({ok:false,error:'排班或视频已被更新，请重新打开后修改'});
+      if(feishuLocalSync){feishuLocalSync.observe(result.state);const key='asset:'+plan.video.id;feishuLocalSync.state.jobs[key]={kind:'asset',videoId:plan.video.id,due:Date.now()+60000,attempts:0};feishuLocalSync.persist();feishuLocalSync.schedule();}
+      return res.json({ok:true,video:result.state.videoCatalog[req.params.id],state:result.state,affectedOrders:plan.edits.length});
+    }
+    const video=await mutatePrimaryVideos((catalog,snapshot)=>PrimaryVideos.manageVideo(catalog,req.params.id,{actor,name:req.body.name,remove:true,snapshot}));if(feishuLocalSync){const key='asset:'+video.id;feishuLocalSync.state.jobs[key]={kind:'asset',videoId:video.id,remove:true,due:Date.now()+60000,attempts:0};feishuLocalSync.persist();feishuLocalSync.schedule();}
     res.json({ok:true,video});
   }catch(error){res.status(400).json({ok:false,error:error.message});}
 });
@@ -496,7 +511,7 @@ function validateScheduleState(before,after){
   catch(error){error.scheduleValidation=true;throw error;}
 }
 
-function applyChanges(currentData, changes) {
+function applyChanges(currentData, changes, videoEdit) {
   const nextData = cloneJson(currentData);
   const conflicts = [];
   for (const change of changes) {
@@ -512,7 +527,7 @@ function applyChanges(currentData, changes) {
     }
     writePath(nextData, change.path, change.after);
   }
-  if (!conflicts.length){validateScheduleState(currentData, nextData);if(nextData.videoCatalog)nextData.videoCatalog=PrimaryVideos.reconcileCatalog(nextData.videoCatalog,nextData);}
+  if (!conflicts.length){const approvedBefore=videoEdit?PrimaryVideos.planVideoEdit(currentData,videoEdit.id,videoEdit).state:currentData;validateScheduleState(approvedBefore, nextData);if(nextData.videoCatalog)nextData.videoCatalog=PrimaryVideos.reconcileCatalog(nextData.videoCatalog,nextData);}
   return { nextData, conflicts };
 }
 
@@ -562,12 +577,12 @@ class FileStore {
     return { _revision: this.revision, _updated: this.updatedAt };
   }
 
-  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition }) {
+  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition, videoEdit }) {
     return this.withLock(async () => {
       if (this.mutations.has(mutationId)) {
         return { duplicate: true, state: await this.getState(), conflicts: [], groupNotificationWake: false };
       }
-      const result = applyChanges(this.document, changes);
+      const result = applyChanges(this.document, changes, videoEdit);
       if (result.conflicts.length) {
         return { duplicate: false, state: await this.getState(), conflicts: result.conflicts, groupNotificationWake: false };
       }
@@ -994,13 +1009,13 @@ class PostgresStore {
     return { ...this.meta };
   }
 
-  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition }) {
+  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition, videoEdit }) {
     return this.withWriteLock(() => this.applyPatchLocked({
-      mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition,
+      mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition, videoEdit,
     }));
   }
 
-  async applyPatchLocked({ mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition }) {
+  async applyPatchLocked({ mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition, videoEdit }) {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -1016,7 +1031,7 @@ class PostgresStore {
         await client.query('COMMIT');
         return { duplicate: true, state: cloneJson(currentState), conflicts: [], groupNotificationWake: false };
       }
-      const result = applyChanges(editableState(currentState), changes);
+      const result = applyChanges(editableState(currentState), changes, videoEdit);
       if (result.conflicts.length) {
         await client.query('ROLLBACK');
         return { duplicate: false, state: cloneJson(currentState), conflicts: result.conflicts, groupNotificationWake: false };

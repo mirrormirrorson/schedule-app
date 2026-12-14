@@ -605,6 +605,7 @@ function openStructuredEntryEditor({ personId, dateStr, groupId, idx, overview =
     directorySource: 'dingtalk',
     searchContacts: searchDingTalkContacts,
     async onVoided(){await loadData();undoStack=[];redoStack=[];renderAll();toast('初稿单已作废，视频可重新下初稿');},
+    async onVideoUpdated(){await loadData();undoStack=[];redoStack=[];renderAll();toast('视频信息已保存；飞书已有积分保留，请人工复核新基础分');},
     onCancel() {
       if (typeof presenceStopEditing === 'function') presenceStopEditing();
     },

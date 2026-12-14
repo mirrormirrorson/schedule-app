@@ -16,6 +16,19 @@
   const calls=[],unsupported=[];let clipboard='';
   const project=projects.slice().sort((a,b)=>(b.sourceIndex||0)-(a.sourceIndex||0)||String(a.id).localeCompare(String(b.id)))[0];
   const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','ETag':'"virtual-'+state._revision+'"'}});
+  function manageMemoryVideo(id,body){
+   const video=state.videoCatalog[id];if(!video||video.deletedAt)throw Error('视频不存在');
+   const tasks=[...domain().tasks(state).values()].filter(t=>t.entry.items.some(i=>i.videoId===id));
+   if(body.remove){if(tasks.length)throw Error('视频已被排班引用，不能删除');video.deletedAt=new Date(now()).toISOString();return {ok:true,video:clone(video)};}
+   if(body.expectedVersion!==undefined&&Number(body.expectedVersion)!==Number(video.metadataRevision||0))throw Error('视频信息已被更新，请重新打开后修改');
+   const name=String(body.name||'').trim();if(!name)throw Error('请填写视频名称');
+   if(Object.values(state.videoCatalog).some(v=>v.id!==id&&!v.deletedAt&&v.projectId===video.projectId&&domain().titleKey(v.name)===domain().titleKey(name)))throw Error('该项目内已有同名视频');
+   const rule=body.ruleId?(rules()||[]).find(r=>r.id===body.ruleId&&!r.retired&&r.productType!=='拍摄'):null;
+   if(body.ruleId&&!rule)throw Error('请选择当前有效的制作内容');if(tasks.length&&!String(body.reason||'').trim())throw Error('请填写修改原因');
+   const before=video.name;video.name=name;if(rule)Object.assign(video,{ruleId:rule.id,productType:rule.productType});
+   for(const task of tasks){for(const item of task.entry.items)if(item.videoId===id){item.videoName=name;if(rule){Object.assign(item,{ruleId:rule.id,productType:rule.productType,difficulty:rule.difficulty,expectedTime:rule.hours||''});if(item.productionType==='剪辑')Object.assign(item,{grade:rule.grade,score:rule.score});else item.referenceLocked=true;}}task.entry.note=globalThis.ScheduleStructuredEditor?.summary(task.entry)||task.entry.note;}
+   video.metadataRevision=Number(video.metadataRevision||0)+1;state.history.push({action:'modify',content:'编辑视频信息：'+before+' → '+name,videoId:id,reason:body.reason||''});state._revision++;reconcile();return {ok:true,video:clone(video),state:clone(state),affectedOrders:tasks.length};
+  }
   function reconcile(){const assets=state.videoCatalog;for(const asset of Object.values(assets)){for(const key of ['initialOrderId','initialGrade','initialPoints','initialPersonId'])delete asset[key];}
    for(const task of domain()?.tasks(state).values()||[])for(const item of task.entry.items||[]){const asset=assets[item.videoId];if(asset&&item.productionType==='剪辑')Object.assign(asset,{initialOrderId:task.entry.orderId,initialGrade:item.grade,initialPoints:item.score,initialPersonId:task.personId,ruleId:item.ruleId,productType:item.productType});}
   }
@@ -35,7 +48,7 @@
     if(route==='/api/history')return reply({history:clone(state.history)});
     if(route==='/api/videos'&&method==='GET')return reply({ok:true,videos:Object.values(state.videoCatalog).filter(video=>!video.deletedAt&&video.name.includes(url.searchParams.get('query')||'')&&(!url.searchParams.has('projectId')||video.projectId===(url.searchParams.get('projectId')||'')&&(!video.projectId?video.projectName===url.searchParams.get('projectName'):true))).map(clone)});
     if(route==='/api/videos'&&method==='POST'){const name=String(body.name||'').trim();if(!name)throw Error('请填写视频名称');const chosen=body.projectId?projects.find(p=>p.id===body.projectId):body.projectName?{id:'',name:body.projectName}:project;if(!chosen)throw Error('请选择项目');let video=Object.values(state.videoCatalog).find(v=>!v.deletedAt&&v.name===name&&v.projectId===chosen.id&&v.projectName===chosen.name);if(!video){video={id:'demo-video-'+(++ordinal),name,projectId:chosen.id,projectName:chosen.name,creatorId:user.id,createdAt:new Date(now()).toISOString()};state.videoCatalog[video.id]=video;}return reply({ok:true,video:clone(video)});}
-    if(/^\/api\/videos\/[^/]+\/manage$/.test(route)){const id=decodeURIComponent(route.split('/')[3]),video=state.videoCatalog[id];if(!video||video.deletedAt)throw Error('视频不存在');if([...domain().tasks(state).values()].some(task=>task.entry.items.some(item=>item.videoId===id)))throw Error('视频已被排班引用，不能修改或删除');if(body.remove)video.deletedAt=new Date(now()).toISOString();else video.name=String(body.name).trim();return reply({ok:true,video:clone(video)});}
+    if(/^\/api\/videos\/[^/]+\/manage$/.test(route))return reply(manageMemoryVideo(decodeURIComponent(route.split('/')[3]),body));
     if(route==='/api/feishu-sync/status')return reply({ok:true,pending:0,mode:'virtual-tutorial',lastSuccess:null});
     if(route==='/api/presence')return reply({ok:true,editors:[]});
     if(route==='/api/onboarding')return reply({completed:true,version:'virtual'});
