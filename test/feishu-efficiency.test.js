@@ -17,7 +17,7 @@ test('tidied performance payload never recreates removed fields or overwrites li
  assert.equal(bookTitle(bookTitle('标题')),bookTitle('标题'));assert.equal(bookTitle(''), '');
 });
 test('v2 performance follows a stable task-video identity and explicit dates without overwriting manual table fields',async()=>{
- const sync=new FeishuEfficiencySync({directory:temp(),runner:async()=>({})});
+ const sync=new FeishuEfficiencySync({directory:temp(),now:()=>new Date('2026-12-01T00:00:00Z'),runner:async()=>({})});
  const video=sync.registerVideo({name:item.videoName,projectId:'p',projectName:'项目'});
  const entry={...order('task',[{...item,videoId:video.id}]),schemaVersion:2,taskType:'剪辑',startDate:'2026-11-30',endDate:'2026-12-01'};
  const snapshot={internalPeople:[{id:'a',name:'涂涂（涂玉铉）'}],schedules:{'2026-11-30':{g:{'a_2026-11-30':[entry]}}}};
@@ -44,7 +44,7 @@ test('a reused initial video cannot award draft points a second time',()=>{
 });
 
 test('five shooting video names produce one performance row and link all videos without multiplying points',async()=>{
- const sync=new FeishuEfficiencySync({directory:temp(),runner:async()=>({})});
+ const sync=new FeishuEfficiencySync({directory:temp(),now:()=>new Date('2026-12-01T00:00:00Z'),runner:async()=>({})});
  const videos=Array.from({length:5},(_,i)=>sync.registerVideo({name:'拍摄'+i,projectId:'p',projectName:'项目'}));
  const shooting={...item,id:'shoot1',productionType:'拍摄',ruleId:'rule-24',score:6,shootingVideos:videos.map(v=>({videoId:v.id,videoName:v.name}))};
  const snapshot={internalPeople:[{id:'a',name:'老师甲'}],schedules:{'2026-11-23':{g:{'a_2026-11-24':[order('shoot-order',[shooting])]}}}};

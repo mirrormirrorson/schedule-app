@@ -34,7 +34,7 @@ test('reference workload and sync UI do not claim precise free hours or equate s
  assert.match(form,/参考制作时间/);assert.match(form,/已有排期，请协调/);assert.doesNotMatch(form,/gauge\.innerHTML='<b>每日工时/);assert.doesNotMatch(form,/剩余 \$\{day\.remaining/);assert.match(form,/请先点击更新项目/);
  assert.match(status,/飞书：同步失败/);assert.match(status,/飞书：同步成功/);assert.match(status,/\/api\/feishu-sync\/retry/);assert.match(status,/document\.hidden/);
 });
-test('an entire initial task moved to another teacher is pending manual points, not an automatic zero award',()=>{
+test('an entire initial task moved to another teacher carries its original base points for later review',()=>{
  const {summarizeEfficiency,performanceFields}=require('../lib/feishu-efficiency');const state=snapshot();state.internalPeople.push({id:'a',name:'原老师'});const entry=state.schedules['2026-11-30'].g['p_2026-11-30'][0];entry.taskType='剪辑';entry.items[0]={...entry.items[0],productionType:'剪辑',ruleId:'rule-7',grade:'B',score:9};
- const row=Object.values(summarizeEfficiency(state,{v:{initialPersonId:'a',initialPoints:9}}))[0];assert.equal(row.teacher,'老师');assert.equal(row.manualPoints,true);assert.equal(row.points,null);assert.equal(Object.hasOwn(performanceFields(row.key,row,[]),'积分'),false);
+ const row=Object.values(summarizeEfficiency(state,{v:{initialPersonId:'a',initialPoints:9}}))[0];assert.equal(row.teacher,'老师');assert.equal(row.transferred,true);assert.equal(row.points,9);assert.equal(performanceFields(row.key,row,[])['积分'],9);
 });
