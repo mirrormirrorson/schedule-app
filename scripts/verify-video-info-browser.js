@@ -14,10 +14,9 @@ let result=await call('/eval?target='+targetId,`(async()=>{try{
  const dialog=document.querySelector('#videoCatalogDialog');if(!dialog)throw Error('No management dialog');
  const content=dialog.querySelector('[data-video-dialog=ruleId]');content.value='rule-7';content.dispatchEvent(new Event('change',{bubbles:true}));
  if(!dialog.querySelector('[data-video-dialog=score]').textContent.includes('9 分'))throw Error('Derived points not updated');
- dialog.querySelector('[data-video-dialog=name]').value='验收正确名称';dialog.querySelector('[data-video-dialog=save]').click();await wait(250);
- if(!dialog.querySelector('[data-video-dialog=error]').textContent.includes('原因'))throw Error('Missing reason was not blocked');
- dialog.querySelector('[data-video-dialog=reason]').value='和制作老师确认后调整';
- return {dialogReady:true,reasonRequired:true,scorePreview:true};
+ dialog.querySelector('[data-video-dialog=name]').value='验收正确名称';
+ if(dialog.querySelector('[data-video-dialog=reason]')||dialog.innerText.includes('修改原因'))throw Error('Reason input still present');
+ return {dialogReady:true,noReasonInput:true,scorePreview:true};
  }catch(e){return {failure:e.stack}}})()`);
 if(result.failure)throw Error(JSON.stringify(result));
 await call('/screenshot?target='+targetId+'&file='+encodeURIComponent(path.resolve('production-backups/video-info-dialog.png')));
@@ -29,7 +28,7 @@ const saved=await call('/eval?target='+targetId,`(async()=>{try{const wait=ms=>n
  openStructuredEntryEditor({personId:'p',dateStr:'2026-12-21',groupId:'g',idx:0,overview:true});document.querySelector('[data-action=editVideoInfo]').click();for(let i=0;i<40&&!document.querySelector('#videoCatalogDialog');i++)await wait(100);
  document.querySelector('#videoCatalogDialog [data-video-dialog=name]').value='取消不保存';document.querySelector('#videoCatalogDialog [data-video-dialog=cancel]').click();
  const after=await(await fetch('/api/state')).json(),video=after.videoCatalog[entry.items[0].videoId];if(video.name!=='验收正确名称'||video.metadataRevision!==1)throw Error('Cancel changed saved video');
- const audit=await(await fetch('/api/history')).json();if(!audit.history.some(h=>h.videoMetadataEdit?.reason==='和制作老师确认后调整'))throw Error('Missing audit');
- return {saveDialog:true,parentSave:true,cancelNoMutation:true,sameVideoId:true,auditReason:true,score:video.initialPoints,productionWrites:0};}catch(e){return{failure:e.stack}}})()`);
+ const audit=await(await fetch('/api/history')).json();if(!audit.history.some(h=>h.videoMetadataEdit?.after?.name==='验收正确名称'))throw Error('Missing audit');
+ return {saveDialog:true,parentSave:true,cancelNoMutation:true,sameVideoId:true,auditKept:true,score:video.initialPoints,productionWrites:0};}catch(e){return{failure:e.stack}}})()`);
 if(saved.failure)throw Error(JSON.stringify(saved));result={...result,...saved};fs.writeFileSync('production-backups/video-info-browser-result.json',JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{await call('/close?target='+targetId);}})().catch(e=>{console.error(e);process.exitCode=1;});

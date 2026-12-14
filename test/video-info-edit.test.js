@@ -12,11 +12,11 @@ test('controlled video edit updates all references and scoring without minting a
  assert.deepEqual(tasks.map(t=>t.entry.orderId),['initial','revision']);assert.ok(tasks.every(t=>t.entry.createdAt==='2026-12-14T00:00:00Z'));
  const rows=Object.values(summarizeEfficiency(plan.state,plan.state.videoCatalog));assert.equal(rows.find(r=>r.type==='剪辑').points,9);assert.ok(rows.every(r=>r.preserveReviewedPoints));assert.equal(rows.find(r=>r.type==='修改').revisions,1);
 });
-test('ownership, optimistic version, duplicate names, reason, retired rules and shooting rules are enforced',()=>{
+test('ownership, optimistic version, duplicate names, retired rules and shooting rules are enforced; reason is optional',()=>{
  const s=state(),options={actor,name:'正确片名',ruleId:'rule-7',reason:'更正',now};
  assert.throws(()=>planVideoEdit(s,'v',{...options,actor:{id:'other'}}),/自己新增/);
  assert.throws(()=>planVideoEdit(s,'v',{...options,expectedVersion:2}),/已被更新/);
- assert.throws(()=>planVideoEdit(s,'v',{...options,reason:''}),/修改原因/);
+ assert.doesNotThrow(()=>planVideoEdit(s,'v',{...options,reason:''}));
  assert.throws(()=>planVideoEdit(s,'v',{...options,ruleId:'rule-24'}),/制作内容/);
  assert.throws(()=>planVideoEdit(s,'v',{...options,ruleId:'rule-4'}),/制作内容/);
  s.videoCatalog.other={id:'other',name:'正确片名',projectId:'recP',projectName:'项目'};assert.throws(()=>planVideoEdit(s,'v',options),/同名/);
@@ -38,4 +38,5 @@ test('video edit button is handled by click, not a form change event',()=>{
  const click=source.slice(source.indexOf('function handleClick('),source.indexOf('function bindDom('));
  const change=source.slice(source.indexOf('function onFieldChange('),source.indexOf('function handleClick('));
  assert.match(click,/action==='editVideoInfo'/);assert.doesNotMatch(change,/action==='editVideoInfo'/);
+ assert.doesNotMatch(source,/data-video-dialog="reason"|已排班的视频须填写原因/);
 });

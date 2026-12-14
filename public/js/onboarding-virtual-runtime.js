@@ -24,7 +24,7 @@
    const name=String(body.name||'').trim();if(!name)throw Error('请填写视频名称');
    if(Object.values(state.videoCatalog).some(v=>v.id!==id&&!v.deletedAt&&v.projectId===video.projectId&&domain().titleKey(v.name)===domain().titleKey(name)))throw Error('该项目内已有同名视频');
    const rule=body.ruleId?(rules()||[]).find(r=>r.id===body.ruleId&&!r.retired&&r.productType!=='拍摄'):null;
-   if(body.ruleId&&!rule)throw Error('请选择当前有效的制作内容');if(tasks.length&&!String(body.reason||'').trim())throw Error('请填写修改原因');
+   if(body.ruleId&&!rule)throw Error('请选择当前有效的制作内容');
    const before=video.name;video.name=name;if(rule)Object.assign(video,{ruleId:rule.id,productType:rule.productType});
    for(const task of tasks){for(const item of task.entry.items)if(item.videoId===id){item.videoName=name;if(rule){Object.assign(item,{ruleId:rule.id,productType:rule.productType,difficulty:rule.difficulty,expectedTime:rule.hours||''});if(item.productionType==='剪辑')Object.assign(item,{grade:rule.grade,score:rule.score});else item.referenceLocked=true;}}task.entry.note=globalThis.ScheduleStructuredEditor?.summary(task.entry)||task.entry.note;}
    video.metadataRevision=Number(video.metadataRevision||0)+1;state.history.push({action:'modify',content:'编辑视频信息：'+before+' → '+name,videoId:id,reason:body.reason||''});state._revision++;reconcile();return {ok:true,video:clone(video),state:clone(state),affectedOrders:tasks.length};
