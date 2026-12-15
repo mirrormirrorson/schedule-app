@@ -131,36 +131,77 @@
   }
   function projectMatchFor(name){const key=cleanText(name).normalize('NFC'),manual=globalThis.ScheduleProjectMatches?.[key];if(manual)return manual;const matches=(globalThis.ScheduleProjectCatalog||[]).filter(p=>cleanText(p.name).normalize('NFC')===key);return matches.length===1?matches[0]:null;}
 
-  let visibleProjectColors=new Map();
-  // The first twelve hues are intentionally spaced apart. Keep the same project
-  // stable when neighbouring rows are rearranged and avoid duplicates per week.
-  const projectPalette = [
-    '#497CF4','#EC6657','#12AD90','#A068EF','#E99D22','#DC589C',
-    '#239FCF','#7DAC30','#6D67DE','#EA8051','#299D73','#BF59C9',
-    '#4377BC','#D94969','#48BFA8','#8C8AED','#D0A316','#EA73BB',
-    '#39B5DC','#57AD4D','#BA7BF4','#C47237','#26A7AB','#A46998',
-  ];
-  function configureProjectColors(names) {
-    const used=new Set();visibleProjectColors=new Map();
-    for(const name of [...new Set(names.map(n=>cleanText(n).normalize('NFC')))].sort()){
-      const seed = [...name].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))>>>0,0);
-      let color;
-      for(let offset=0;offset<projectPalette.length;offset++){
-        const i=12*Math.floor(offset/12)+(seed+offset)%12;
-        if(!used.has(projectPalette[i])){color=projectPalette[i]; break;}
+  // Use the old schedule's 30% fills on solid white, so vertical grid lines
+  // behind a multi-day order cannot show through. The six familiar colors
+  // are the rendered values of the original conditional formatting rules.
+  const classicFills = new Map([
+    ['#ef4444','#fac7c7'], ['#701a75','#d4bad5'], ['#f97316','#fdd5b9'],
+    ['#fda4af','#fee4e7'], ['#eab308','#f9e8b4'], ['#881337','#dbb8c3'],
+  ]);
+  const projectPalette = [...classicFills.values(), '#fef3e1','#c8e4dd',
+    '#efc7de','#d5e3f7','#efe4bc','#f8c0a8','#e2d2f5','#c9e4c8','#f3d1bf','#e6c5cf'];
+  const projectKey = name => cleanText(name).normalize('NFC');
+  const visibleProjectColors = new Map();
+  const visibleProjectLabels = new Map();
+  function ruleFill(raw) {
+    const color=String(raw||'').toLowerCase();
+    if(!/^#[0-9a-f]{6}$/.test(color))return null;
+    return classicFills.get(color)||'#'+color.slice(1).match(/../g)
+      .map(c=>Math.round((parseInt(c,16)*3+255*7)/10).toString(16)).join('');
+  }
+  function paletteOffset(key) {
+    return [...key].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))>>>0,0)%projectPalette.length;
+  }
+  function configureProjectColors(names,rules=[]) {
+    visibleProjectColors.clear();
+    visibleProjectLabels.clear();
+    const used=new Set(),labels=new Map();
+    // Prefer the newest contract for the original color. Reserve rule colors
+    // before assigning other projects; never match video titles or contacts.
+    const keys=[...new Set(names.map(projectKey))].sort().reverse();
+    for(const name of keys){
+      const lookup=name.replace('小红书站外用增','小红书用增');
+      const rule=rules.find(r=>r.text&&lookup.includes(r.text));
+      const fill=ruleFill(rule?.color);
+      if(fill&&!used.has(fill)){visibleProjectColors.set(name,fill);used.add(fill);}
+      const label=lookup.match(/小红书用增|淘工厂|淘严选|小度住手|搜狗输入法|淘金币|DOU来|Chatterfly/i)?.[0];
+      if(!label)continue;
+      if(!labels.has(label))labels.set(label,[]);
+      labels.get(label).push(name);
+    }
+    for(const [label,projects] of labels){
+      const terms=projects.map(name=>name.match(/(\d{2}\.\d{1,2})-(\d{2}\.\d{1,2})$/));
+      const sameYear=terms.every(t=>t&&t[1]===t[2]&&t[1].slice(0,2)===terms[0][1].slice(0,2));
+      const short=projects.map((name,i)=>{
+        if(projects.length===1)return label;
+        const term=terms[i];
+        if(!term)return name;
+        if(sameYear)return label+'·'+Number(term[1].split('.')[1])+'月';
+        return label+'（'+(term[1]===term[2]?term[1]:term[0])+'）';
+      });
+      if(new Set(short).size===projects.length)projects.forEach((name,i)=>visibleProjectLabels.set(name,short[i]));
+    }
+    let extra=0;
+    for(const name of keys){
+      if(visibleProjectColors.has(name))continue;
+      const seed=paletteOffset(name);
+      let fill;
+      for(let i=0;i<projectPalette.length;i++){
+        const candidate=projectPalette[(seed+i)%projectPalette.length];
+        if(!used.has(candidate)){fill=candidate;break;}
       }
-      if(!color) {
-        let n=visibleProjectColors.size;
-        do { color=hueColor((++n*137.508)%360, .64, .46+(n%5)*.025); } while(used.has(color));
+      for(let i=0;!fill&&i<128;i++){
+        const candidate=hueColor((++extra*137.508)%360,.4+(extra%5)*.07,.836+(extra%7)*.012);
+        if(!used.has(candidate))fill=candidate;
       }
-      used.add(color);visibleProjectColors.set(name,color);
+      fill ||= projectPalette[seed];
+      visibleProjectColors.set(name,fill);
+      used.add(fill);
     }
   }
   function projectColor(name) {
-    const assigned=visibleProjectColors.get(cleanText(name).normalize('NFC'));if(assigned)return assigned;
-    let hash=2166136261;
-    for(const char of cleanText(name).normalize('NFC')) hash=Math.imul(hash ^ char.codePointAt(0),16777619)>>>0;
-    return hueColor(hash%360,.65,.53);
+    const key=projectKey(name);
+    return visibleProjectColors.get(key)||projectPalette[paletteOffset(key)];
   }
   function hueColor(hue,s,l) {
     const a=s*Math.min(l,1-l),f=n=>{const k=(n+hue/30)%12;return l-a*Math.max(-1,Math.min(k-3,9-k,1));};
@@ -240,8 +281,13 @@
     const unconfirmed = normalized.items.some(item => item.nameConfirmed === false);
     const lines = summary(normalized).split('\n');
     const workLines=fullForm(normalized)?lines.slice(1,-1):lines.slice(1);
-    return `<div class="structured-card-title">${escapeHtml(lines[0])}${pending ? '<span class="structured-card-badge pending">待同步</span>' : ''}</div>` +
-      `<div class="structured-card-names">${workLines.map(line=>{const match=normalized.schemaVersion===2&&line.match(/^([拍剪改]\d+)(.*)$/u);return `<div class="structured-card-work">${match?`<span class="structured-card-count">${escapeHtml(match[1])}</span>${escapeHtml(match[2])}`:escapeHtml(line)}</div>`;}).join('')}</div>` +
+    const title=visibleProjectLabels.get(projectKey(lines[0]))||lines[0];
+    const project=`<span class="structured-card-title">${escapeHtml(title)}${pending ? '<span class="structured-card-badge pending">待同步</span>' : ''}</span>`;
+    const work=workLines.map(line=>{
+      const match=normalized.schemaVersion===2&&line.match(/^([拍剪改]\d+)(.*)$/u);
+      return `<span class="structured-card-work">${match?`<span class="structured-card-count">${escapeHtml(match[1])}</span>${escapeHtml(match[2])}`:escapeHtml(line)}</span>`;
+    }).join('<br>');
+    return `<div class="structured-card-names" title="${escapeHtml(lines[0])}">${project}${work?'-'+work:''}</div>` +
       (!fullForm(normalized) ? '' : `<div class="structured-card-contact">${escapeHtml(lines.at(-1))}</div>`) +
       (unconfirmed ? '<div class="structured-card-warning">待确认视频名称</div>' : '');
   }

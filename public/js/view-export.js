@@ -119,6 +119,7 @@ function getExportCellView(personId, dateStr) {
 }
 
 async function buildExportCanvas() {
+  prepareVisibleProjectColors();
   // 构建干净的导出表格
   const container = document.createElement('div');
   container.className = 'schedule-export';
@@ -204,8 +205,8 @@ async function buildExportCanvas() {
           div.className='ov-block';Object.assign(div.dataset,{gid:b.groupId,idx:b.idx,pid:p.id,date:fmtFull(d),orderId:b.entry?.orderId||'',note:b.note||''});
           if(isStructuredEntry(b.entry)){div.classList.add('structured-entry');div.innerHTML=window.ScheduleStructuredEditor.compactCardHtml(b.entry);}
           else div.textContent=b.note||'';
-          let ds = 'flex:1 0 auto;display:flex;flex-direction:column;text-align:center;padding:7px 6px;border-radius:4px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;min-height:max-content;box-sizing:border-box;'+entryProjectStyle(b.entry,b.note,b.groupId);
-          div.style.cssText = ds;
+          const noteStyle=div.classList.contains('structured-entry')?'':'flex:1 0 auto;display:flex;flex-direction:column;text-align:center;padding:7px 6px;border-radius:4px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;min-height:max-content;box-sizing:border-box;';
+          div.style.cssText = noteStyle+entryProjectStyle(b.entry,b.note,b.groupId);
           wrapper.appendChild(div);
         });
         cell.appendChild(wrapper);

@@ -17,7 +17,19 @@
  }
  function columnAt(cells,x){return cells.findIndex(cell=>{const rect=cell.closest('td').getBoundingClientRect();return x>=rect.left&&x<rect.right;});}
  function cellAt(table,x,y){return [...table.querySelectorAll('.ov-cell')].find(cell=>{const r=cell.closest('td').getBoundingClientRect();return x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;})||null;}
+ // The preview pane and browser can change width without a state update.
+ // Re-measure only the existing rows; do not rebuild the table or bind events again.
+ const measurements=new WeakMap();
+ const observer=typeof ResizeObserver==='undefined'?null:new ResizeObserver(entries=>{
+  for(const {target} of entries){
+   const view=measurements.get(target);
+   if(!view||!target.clientWidth||view.width===target.clientWidth)continue;
+   view.width=target.clientWidth;
+   for(const measure of view.rows)measure();
+  }
+ });
  function render(table,{state,week,resize}){
+  const rows=[];
   const domain=window.ScheduleDomain,tasks=domain.tasks(state),last=domain.addDays(week,6);
   for(const row of table.querySelectorAll('tbody tr')){
    const cells=[...row.querySelectorAll('.ov-cell')];if(cells.length!==7)continue;
@@ -31,7 +43,7 @@
     const block=document.createElement('div');block.className='ov-block structured-entry';
     Object.assign(block.dataset,{gid:task.group,idx:task.index,pid:person,date:task.date,orderId:task.entry.orderId,note:task.entry.note});
     block.innerHTML=window.ScheduleStructuredEditor.compactCardHtml(task.entry);
-    const color=window.ScheduleStructuredEditor.projectColor(task.entry.projectName);block.style.cssText=`--project-accent:${color};background:${color}25;border-left:3px solid ${color}`;
+    block.style.cssText=window.entryProjectStyle(task.entry,task.entry.note,task.group);
     items.push({block,task,start:0,end:Math.min(6,(Date.parse(task.end)-Date.parse(week))/86400000)});
    }
    if(!items.length)continue;
@@ -49,11 +61,6 @@
    for(const item of layout){
     const slot=cells[item.start]?.querySelector(`[data-lane="${item.lane}"]`);if(!slot)continue;
     slot.appendChild(item.block);item.block.classList.add('timeline-block');
-    const accent=item.block.style.getPropertyValue('--project-accent').trim();
-    // Opaque fills prevent neighbouring cross-day lanes showing through. Give
-    // new cards stronger project colour without changing legacy card colours.
-    if(/^#[0-9a-f]{6}$/i.test(accent)){const strength=item.block.classList.contains('structured-entry')?.32:.15;const opaque='#'+[1,3,5].map(offset=>Math.round(parseInt(accent.slice(offset,offset+2),16)*strength+255*(1-strength)).toString(16).padStart(2,'0')).join('');item.block.style.setProperty('background',opaque,'important');}
-    item.block.style.width=(cells[item.end].getBoundingClientRect().right-cells[item.start].getBoundingClientRect().left-8)+'px';
     if(item.task?.entry.schemaVersion===2){
      item.block.classList.add('resizable-task');
      for(const side of ['start','end']){const handle=document.createElement('button');handle.type='button';handle.className='task-resize task-resize-'+side;handle.setAttribute('aria-label',side==='start'?'拖动调整开始日期':'拖动调整结束日期');
@@ -89,12 +96,27 @@
      }
     }
    }
-   const height=Math.max(60,...layout.map(item=>item.block.scrollHeight+8));
-   for(let lane=0;lane<count;lane++)for(const cell of cells){const slot=cell.querySelector(`[data-lane="${lane}"]`);if(slot)slot.style.height=height+'px';}
-   for(const item of fillBands(layout,count)){
-    item.block.style.top=((item.topBand-item.lane)*height)+'px';
-    item.block.style.height=((item.bottomBand-item.topBand+1)*height-6)+'px';
-   }
+   const bands=fillBands(layout,count);
+   const measure=()=>{
+    const bounds=cells.map(cell=>cell.getBoundingClientRect());
+    for(const item of layout){
+     item.block.style.width=(bounds[item.end].right-bounds[item.start].left-8)+'px';
+     item.block.style.height='auto';
+    }
+    const gap=3; // Match the separation between old stacked notes.
+    const height=Math.max(count===1?57:46,...layout.map(item=>item.block.scrollHeight+gap));
+    for(let lane=0;lane<count;lane++)for(const cell of cells){const slot=cell.querySelector(`[data-lane="${lane}"]`);if(slot)slot.style.height=height+'px';}
+    for(const item of bands){
+     item.block.style.top=((item.topBand-item.lane)*height)+'px';
+     item.block.style.height=((item.bottomBand-item.topBand+1)*height-gap)+'px';
+    }
+   };
+   measure();
+   rows.push(measure);
+  }
+  if(observer&&table.id==='overviewTable'){
+   measurements.set(table,{width:table.clientWidth,rows});
+   observer.observe(table);
   }
  }
  return {lanes,fillBands,columnAt,cellAt,render};

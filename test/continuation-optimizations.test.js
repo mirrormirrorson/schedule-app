@@ -23,7 +23,7 @@ test('physical day hit-test ignores overlaid span and still targets its already 
 test('resize moves visible block live but commits only on release; Escape cancels without saving',()=>{
  const source=fs.readFileSync(require.resolve('../public/js/schedule-spans'),'utf8');
  assert.match(source,/item\.block\.style\.left=/);assert.match(source,/item\.block\.style\.width=/);assert.match(source,/event\.key==='Escape'/);assert.match(source,/if\(target!==original\)resize/);
- assert.match(source,/fillBands\(layout,count\)/);assert.match(source,/item\.block\.style\.height=\(\(item\.bottomBand-item\.topBand\+1\)\*height-6\)/);
+ assert.match(source,/fillBands\(layout,count\)/);assert.match(source,/item\.block\.style\.height=\(\(item\.bottomBand-item\.topBand\+1\)\*height-gap\)/);
 });
 test('export bounds width, locks eight columns and keeps structured readable cards',()=>{
  const source=fs.readFileSync(require.resolve('../public/js/view-export'),'utf8');assert.match(source,/width:1350px/);assert.match(source,/table-layout:fixed/);assert.match(source,/index<8/);assert.match(source,/compactCardHtml\(b.entry\)/);

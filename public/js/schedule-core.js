@@ -271,17 +271,18 @@ function entryProjectStyle(entry, note = '', groupId = activeGroupId) {
     return `color:${color};background:${hexToRgba(color,0.12)};border-left:3px solid ${color};`;
   }
   const editor=window.ScheduleStructuredEditor;
-  const color=editor.projectColor(editor.projectNameFor(entry,note));
-  return `--project-accent:${color};color:#263747;background:${hexToRgba(color,.15)};border-left:3px solid ${color};`;
+  const fill=editor.projectColor(editor.projectNameFor(entry,note));
+  return `color:#222;background:${fill};font-weight:600;`;
 }
 function prepareVisibleProjectColors(){
   const editor=window.ScheduleStructuredEditor;if(!editor?.configureProjectColors)return;
   const start=wsKey(),end=fmtFull(weekDates(currentWeek)[6]),names=[];
   for(const [week,groups]of Object.entries(data.schedules||{}))for(const cells of Object.values(groups||{}))for(const [key,entries]of Object.entries(cells||{}))for(const entry of Array.isArray(entries)?entries:[]){
+    if(!isStructuredEntry(entry))continue;
     const anchor=key.slice(-10),first=entry.startDate||anchor,last=entry.endDate||first;
     if(first<=end&&last>=start)names.push(editor.projectNameFor(entry,entry.note||''));
   }
-  editor.configureProjectColors(names);
+  editor.configureProjectColors(names,data.conditionRules||[]);
 }
 
 function getCellEntries(personId, dateStr) {

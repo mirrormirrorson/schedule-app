@@ -53,7 +53,7 @@ test('header remains above selected/resizing cards; only new count labels are re
   const css = fs.readFileSync(path.join(__dirname, '../public/css/production-form.css'), 'utf8');
   assert.match(css, /\.schedule-table thead th \{ z-index:50;/);
   assert.match(css, /\.schedule-table thead th:first-child \{ z-index:51;/);
-  assert.match(css, /\.schedule-export \.structured-card-count \{ color:#c62828;/);
+  assert.match(css, /\.schedule-export \.structured-card-count \{ color:#91152a;/);
   assert.doesNotMatch(css, /\.schedule-table \.ov-block \*/);
   assert.match(source, /function copySelection\(\) \{\s*if \(copySelectedScheduleBlock\(\)\) return;/);
 });
