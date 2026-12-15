@@ -213,7 +213,12 @@ test('only protected admins can write schedules after the currently open boundar
   const future = new Date(boundary + 'T00:00:00Z');
   future.setUTCDate(future.getUTCDate() + 7);
   const futureWeek = future.toISOString().slice(0, 10);
+  // Match the first save of a new week: the referenced group must be visible.
   const changeFor = (week, note) => [{
+    path: ['weekGroups', week],
+    before: { exists: false },
+    after: { exists: true, value: [{ id: 'g_future_permission', name: '排班组' }] },
+  }, {
     path: ['schedules', week, 'g_future_permission', `p_future_${week}`],
     before: { exists: false },
     after: { exists: true, value: [{ note }] },

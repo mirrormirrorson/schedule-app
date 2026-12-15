@@ -443,6 +443,7 @@ function addGroup() {
   const g = { id:'g'+Date.now(), name };
   data.groups.push(g); inp.value = '';
   // 同步到当前周的小组
+  materializeWeek(wsKey());
   const wg = weekGroups();
   if (!wg.find(x => x.id === g.id)) wg.push({ id: g.id, name: g.name });
   lockWeekGroups(false);
@@ -490,6 +491,7 @@ function quickAddPerson(cat) {
     if (weekPeople().find(p => p.name === val.trim())) { alert('本周已存在'); return; }
     const prefix = cat === 'internal' ? 'p' : 'e';
     const newPerson = { id: prefix + Date.now(), name: val.trim(), _cat: cat };
+    materializeWeek(wsKey());
     rawWeekPeople().push(newPerson);
     lockWeekPeople();
     logPersonAction('addPerson', val.trim(), 'week', { category: cat });
@@ -504,7 +506,8 @@ function removePersonFromWeek(personId) {
   const person = wp[idx];
   if(!isPermissionAdmin()&&(person._cat!=='external'||data.internalPeople.some(p=>p.id===personId))){toast('只有管理员可以删除内部人员');return;}
   if (!confirm(`确定从本周删除「${person.name}」？\n其他周和常用模板不受影响。`)) return;
-  wp.splice(idx, 1);
+  materializeWeek(wsKey());
+  rawWeekPeople().splice(idx, 1);
   lockWeekPeople();
   logPersonAction('removeFromWeek', person.name, 'week', { category: person._cat || '' });
   saveData();

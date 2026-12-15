@@ -13,6 +13,7 @@ let lastServerData = null;
 let syncInFlight = false;
 let syncRequested = false;
 let syncRejected = false;
+let groupSyncBlocked = false;
 let syncRetryTimer = null;
 let pendingHistoryEntries = [];
 let inFlightHistoryEntries = [];
@@ -49,10 +50,7 @@ function defaultData() {
   return {
     internalPeople: [],
     externalPeople: [],
-    groups: [
-      { id:'g1', name:'一组' }, { id:'g2', name:'二组' },
-      { id:'g3', name:'三组' }, { id:'g4', name:'四组' },
-    ],
+    groups: [],
     conditionRules: [],
     schedules: {},
     timeOff: {},
@@ -104,6 +102,7 @@ function writePersistentOutbox() {
   }
   localStorage.setItem(OUTBOX_KEY, JSON.stringify({
     version: 1,
+    groupConflict: groupSyncBlocked,
     savedAt: new Date().toISOString(),
     baseRevision: serverRevision,
     baseState: editableSnapshot(lastServerData),
@@ -174,8 +173,39 @@ function storeConflictBackup(state, conflicts) {
   } catch (error) {}
 }
 
+// A previous build could create a draft with the four placeholder groups
+// before its first successful read. Such a draft can replace the entire
+// weekGroups map. Keep it intact for recovery, never offer to force it online.
+function hasObsoleteGroupDraft(server, outbox) {
+  if (outbox.groupConflict) return true;
+  const placeholder = groups => Array.isArray(groups)
+    && groups.map(group => group.id).join(',') === 'g1,g2,g3,g4';
+  if (!server.groups?.length || placeholder(server.groups)) return false;
+  const draft = outbox.draftState;
+  if (placeholder(draft.groups)) return true;
+  return Object.entries(draft.weekGroups || {}).some(([week, groups]) =>
+    placeholder(groups) && !placeholder(server.weekGroups?.[week]));
+}
+
 function restoreOutboxAgainstServer(serverPayload, outbox) {
   const normalized = sanitizeServerPayload(serverPayload);
+  let recoveredEdits = false;
+  if (outbox && hasObsoleteGroupDraft(normalized.state, outbox)) {
+    // Copy first (including history and baseline). If storage is full, do not
+    // clear or replace the only copy of a genuine edit.
+    const recoveryKey = OUTBOX_KEY + '_group_conflict_' + (outbox.savedAt || Date.now());
+    localStorage.setItem(recoveryKey, JSON.stringify(outbox));
+    recoveredEdits = outbox.historyEntries?.length || buildPatches(outbox.baseState, outbox.draftState)
+      .some(change => !['groups', 'weekGroups', 'weekGroupLocked'].includes(change.path[0]));
+    clearPersistentOutbox();
+    outbox = null;
+    groupSyncBlocked = false;
+    syncRejected = false;
+    syncRequested = false;
+    if (typeof toast === 'function') toast(recoveredEdits
+      ? '已读取线上排班。冲突草稿已单独保留在本机，未提交，请联系管理员核对。'
+      : '已恢复线上排班，旧分组已备份。');
+  }
   serverRevision = normalized.revision;
   serverUpdated = normalized.updated;
   lastServerData = cloneValue(normalized.state);
@@ -183,8 +213,8 @@ function restoreOutboxAgainstServer(serverPayload, outbox) {
   if (!outbox) {
     data = cloneValue(normalized.state);
     pendingHistoryEntries = [];
-    clearPersistentOutbox();
-    setSaveStatus('saved');
+    if (recoveredEdits) setSaveStatus('conflict', '旧草稿已另存，未提交');
+    else setSaveStatus('saved');
     return;
   }
 
@@ -229,48 +259,28 @@ function restoreOutboxAgainstServer(serverPayload, outbox) {
 
 async function loadData() {
   setSaveStatus('loading');
-  const outbox = readPersistentOutbox();
-  // 先读本地缓存
+  // Never use a cached or initial empty table as the server baseline. Read
+  // the outbox only after the request, so a failed read cannot rewrite it.
   try {
-    const r = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (r) {
-      if (r.people && !r.internalPeople) { r.internalPeople = r.people; r.externalPeople = []; delete r.people; }
-      if (!r.internalPeople) r.internalPeople = defaultData().internalPeople;
-      if (!r.externalPeople) r.externalPeople = defaultData().externalPeople;
-      if (!r.conditionRules) r.conditionRules = [];
-      data = r;
-    }
-  } catch(e) { data = defaultData(); }
-
-  if (outbox && outbox.draftState) {
-    data = cloneValue(outbox.draftState);
-    lastServerData = editableSnapshot(outbox.baseState);
-    pendingHistoryEntries = Array.isArray(outbox.historyEntries)
-      ? cloneValue(outbox.historyEntries)
-      : [];
-    syncRequested = true;
-    setSaveStatus('unsaved', '发现未提交草稿');
-  }
-
-  // 尝试从服务器加载
-  try {
-    const res = await fetch(`${API_BASE}/api/state`);
-    if (res.ok) {
-      restoreOutboxAgainstServer(await res.json(), outbox);
-      saveLocal();
-    } else {
+    const res = await fetch(`${API_BASE}/api/state`, { cache: 'no-store' });
+    const state = res.ok && await res.json();
+    if (!state || !Array.isArray(state.groups) || !Array.isArray(state.internalPeople)
+      || !state.schedules || typeof state.schedules !== 'object' || Array.isArray(state.schedules)
+      || !Number.isSafeInteger(state._revision) || state._revision < 0) {
       throw new Error('state load failed');
     }
+    restoreOutboxAgainstServer(state, readPersistentOutbox());
   } catch(e) {
-    if (!lastServerData) lastServerData = editableSnapshot(data);
-    writePersistentOutbox();
-    setSaveStatus('offline');
+    setSaveStatus('offline', '排班读取失败，请重试');
+    return false;
   }
+  saveLocal();
 
   // 修复历史上被 \u2424 占位符污染的数据
   normalizePlaceholders();
   startPolling();
   if (syncRequested) setTimeout(requestSync, 0);
+  return true;
 }
 
 function normalizePlaceholders() {
@@ -299,6 +309,7 @@ function normalizePlaceholders() {
 }
 
 function saveData() {
+  if (!lastServerData) return;
   saveLocal();
   setSaveStatus(navigator.onLine ? 'saving' : 'offline');
   writePersistentOutbox();
@@ -306,7 +317,8 @@ function saveData() {
 }
 
 function saveLocal() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  // The cache is optional; a full cache must not turn a valid read into a failed one.
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (_) {}
 }
 
 const EDITABLE_ROOTS = [
@@ -405,6 +417,12 @@ function newMutationId() {
 }
 
 function requestSync() {
+  if (!lastServerData) return;
+  if (groupSyncBlocked) {
+    writePersistentOutbox();
+    setSaveStatus('conflict', '分组冲突，草稿已保留，请刷新');
+    return;
+  }
   syncRejected = false;
   syncRequested = true;
   writePersistentOutbox();
@@ -419,6 +437,7 @@ function requestSync() {
 async function handleSyncConflict(payload, sentHistory) {
   const serverState = editableSnapshot(payload.state || {});
   const localState = editableSnapshot(data);
+  const intended = buildPatches(lastServerData, localState);
   storeConflictBackup(localState, payload.conflicts || []);
   setSaveStatus('conflict');
 
@@ -434,6 +453,9 @@ async function handleSyncConflict(payload, sentHistory) {
   lastServerData = cloneValue(serverState);
 
   if (keepMine) {
+    // Retry only actual local edits; never copy unrelated stale server fields.
+    data = cloneValue(serverState);
+    intended.forEach(patch => applyPatchToData(data, patch));
     pendingHistoryEntries = sentHistory.concat(pendingHistoryEntries);
     syncRequested = true;
     writePersistentOutbox();
@@ -490,6 +512,16 @@ async function drainSyncQueue() {
       const payload = await res.json().catch(() => ({}));
       if (res.status === 409) {
         inFlightHistoryEntries = [];
+        if (payload.error === 'schedule_group_conflict' || !payload.state) {
+          pendingHistoryEntries = sentHistory.concat(pendingHistoryEntries);
+          syncRejected = true;
+          syncRequested = false;
+          groupSyncBlocked = true;
+          writePersistentOutbox();
+          setSaveStatus('conflict', '分组冲突，草稿已保留，请刷新');
+          toast('排班分组已变更。已暂停提交并保留本机草稿，请刷新读取线上排班，联系管理员核对草稿。');
+          return;
+        }
         await handleSyncConflict(payload, sentHistory);
         continue;
       }
@@ -599,7 +631,7 @@ async function drainSyncQueue() {
     }, 3000);
   } finally {
     syncInFlight = false;
-    if (!syncRequested && !pendingHistoryEntries.length
+    if (!syncRejected && !syncRequested && !pendingHistoryEntries.length
       && lastServerData && !buildPatches(lastServerData, data).length) {
       clearPersistentOutbox();
       setSaveStatus('saved');
@@ -636,18 +668,18 @@ function startPolling() {
 }
 
 window.addEventListener('online', () => {
-  if (hasPendingSync()&&!syncRejected) {
+  if (lastServerData && hasPendingSync()&&!syncRejected) {
     setSaveStatus('saving');
     requestSync();
   }
 });
 
 window.addEventListener('offline', () => {
-  if (hasPendingSync()) setSaveStatus('offline');
+  if (lastServerData && hasPendingSync()) setSaveStatus('offline');
 });
 
 window.addEventListener('beforeunload', event => {
-  if (!hasPendingSync()) return;
+  if (!lastServerData || !hasPendingSync()) return;
   writePersistentOutbox();
   event.preventDefault();
   event.returnValue = '';

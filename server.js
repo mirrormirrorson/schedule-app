@@ -12,6 +12,7 @@ const {
 const { DingTalkDirectory } = require('./lib/dingtalk-directory');
 const PrimaryVideos=require('./lib/video-catalog');
 const ScheduleDomain = require('./public/js/schedule-domain');
+const { ScheduleGroupConflict, validateScheduleGroups } = require('./lib/schedule-groups');
 const {validateManagementTransition}=require('./lib/management-policy');
 const {
   shanghaiParts,
@@ -507,6 +508,7 @@ async function mutatePrimaryVideos(mutator,notify=true){
  throw Error('视频目录已被更新，请重试');
 }
 function validateScheduleState(before,after){
+  validateScheduleGroups(before, after);
   try {const catalog=before.videoCatalog!==undefined?PrimaryVideos.reconcileCatalog(before.videoCatalog,before):after.videoCatalog||feishuLocalSync?.state.videos;ScheduleDomain.validateTransition(before,after,{videos:catalog,rules:require('./public/js/score-rules')});}
   catch(error){error.scheduleValidation=true;throw error;}
 }
@@ -2037,8 +2039,11 @@ app.get('*', (req, res) => {
 });
 
 app.use((error, req, res, next) => {
-  console.error('[request]', error);
   if (res.headersSent) return next(error);
+  if (error instanceof ScheduleGroupConflict) {
+    return res.status(409).json({ ok: false, error: 'schedule_group_conflict' });
+  }
+  console.error('[request]', error);
   if(error.status===403)return res.status(403).json({ok:false,error:error.message});
   if(error.scheduleValidation)return res.status(400).json({ok:false,error:error.message});
   return res.status(500).json({ ok: false, error: 'internal error' });

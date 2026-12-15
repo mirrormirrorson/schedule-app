@@ -83,7 +83,7 @@ function autoResizeTextarea(ta) {
   ta.style.height = ta.scrollHeight + 'px';
 }
 
-// 默认人员（常用模板），管理弹窗里编辑，新周首次打开自动拷贝
+// 模板在显式编辑时才拷贝；翻周不能产生本地补丁、阻塞远程更新。
 function allPeople() {
   return [
     ...data.internalPeople.map(p => ({...p, _cat: 'internal'})),
@@ -91,23 +91,9 @@ function allPeople() {
   ];
 }
 
-// 当前周的人员列表 —— 每周独立
-// 已有周名单不因浏览而改写；新周首次初始化，人员变更由管理入口显式保存。
+// 读取周名单时不修改状态，历史周始终沿用原名单。
 function rawWeekPeople() {
-  const ws = wsKey();
-  if (!data.weekPeople) data.weekPeople = {};
-  if (!data.weekPeopleLocked) data.weekPeopleLocked = {};
-
-  if (data.weekPeople[ws]) {
-    // Viewing an existing week must not rename its people behind the user's back.
-    // Only a genuinely new week is initialized from the current template.
-    if (hasWeekData(ws)) data.weekPeopleLocked[ws] = true;
-    return data.weekPeople[ws];
-  }
-
-  // 首次访问
-  data.weekPeople[ws] = buildPeopleFromTemplate();
-  return data.weekPeople[ws];
+  return data.weekPeople?.[wsKey()] ?? buildPeopleFromTemplate();
 }
 
 // 排班表始终先展示全部内部人员，再展示外协人员；同一分类内保留原有顺序。
@@ -149,30 +135,22 @@ function lockWeekPeople() {
 }
 
 // ========================= 每周期小组（模板拷贝） =========================
-function weekGroups() {
-  const ws = wsKey();
-  if (!data.weekGroups) data.weekGroups = {};
-  if (!data.weekGroupLocked) data.weekGroupLocked = {};
-  const scheduleWeek = scheduleWeekKey();
-
-  if (data.weekGroups[ws]) {
-    // 历史周 → 永久锁定，不跟模板
-    if (ws < scheduleWeek) {
-      data.weekGroupLocked[ws] = true;
-      return data.weekGroups[ws];
-    }
-    // 排班周/未来周：已锁定或有数据 → 保持
-    if (data.weekGroupLocked[ws]) return data.weekGroups[ws];
-    if (hasWeekData(ws)) { data.weekGroupLocked[ws] = true; return data.weekGroups[ws]; }
-    // 未锁定 → 从模板同步
-    data.weekGroups[ws] = data.groups.map(g => ({ ...g }));
-    return data.weekGroups[ws];
+function weekGroups(ws = wsKey()) {
+  const existing = data.weekGroups?.[ws];
+  if (existing && (ws < scheduleWeekKey() || data.weekGroupLocked?.[ws] || hasWeekData(ws))) {
+    return existing;
   }
-  // 首次访问
-  data.weekGroups[ws] = data.groups.map(g => ({ ...g }));
-  // 历史周首次即锁定
-  if (ws < scheduleWeek) data.weekGroupLocked[ws] = true;
-  return data.weekGroups[ws];
+  return data.groups.map(group => ({ ...group }));
+}
+
+// 只在写入时固定本周对应的人员和组；不能给浏览过的每一周都写入默认值。
+function materializeWeek(ws) {
+  data.weekPeople ??= {};
+  data.weekPeople[ws] ??= buildPeopleFromTemplate();
+  data.weekGroups ??= {};
+  data.weekGroups[ws] = weekGroups(ws);
+  data.weekGroupLocked ??= {};
+  data.weekGroupLocked[ws] = true;
 }
 
 function lockWeekGroups(persist = true) {
@@ -238,6 +216,7 @@ function getEntries(groupId, personId, dateStr) {
 
 function setEntries(groupId, personId, dateStr, arr) {
   const ws = window.ScheduleDomain.weekFor(dateStr);
+  if (arr?.length) materializeWeek(ws);
   if (!data.schedules[ws]) data.schedules[ws] = {};
   if (!data.schedules[ws][groupId]) data.schedules[ws][groupId] = {};
   const key = skey(personId, dateStr);
@@ -536,6 +515,7 @@ function toggleTimeOffFromContext(context) {
     delete data.timeOff[week][key];
     if (!Object.keys(data.timeOff[week]).length) delete data.timeOff[week];
   } else {
+    materializeWeek(week);
     data.timeOff[week][key] = { updatedBy: userName(), updatedAt: new Date().toISOString() };
     if (!data.weekPeopleLocked) data.weekPeopleLocked = {};
     data.weekPeopleLocked[week] = true;
