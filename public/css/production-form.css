@@ -35,20 +35,7 @@
 .schedule-table td:has(> .timeoff-cell) {position:relative;z-index:4;background:#e5e7eb;}
 .schedule-table td > .timeoff-cell {position:absolute;inset:0;min-height:56px;background:#e5e7eb;}
 .void-initial-button {float:right;border:0;background:none;color:#9c5860;padding:0;font:12px/1.6 inherit;cursor:pointer;}
-#structuredScheduleModal .structured-modal { position:relative; overflow:visible; }
-#structuredScheduleModal .task-order-controls { display:flex; gap:16px; align-items:end; align-self:start; padding:0; }
-#structuredScheduleModal .task-order-controls label { display:grid; gap:7px; color:#506075; font-size:12px; }
-#structuredScheduleModal .task-order-controls select { width:130px; height:40px; border:1px solid #9db9d8; background:#fff; border-radius:5px; padding:0 10px; font:inherit; }
-#structuredScheduleModal .task-order-controls .structured-quantity { height:40px; box-sizing:border-box; }
-#structuredScheduleModal .structured-shared-fields:has(.task-order-controls) { grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); }
-#structuredScheduleModal .unified-task-items .production-top-row { grid-template-columns:155px minmax(150px,240px) 115px 90px 135px 24px; }
-#structuredScheduleModal .unified-task-items .revision-top-row { grid-template-columns:160px 24px; }
-#structuredScheduleModal .unified-task-items .shooting-top-row { grid-template-columns:minmax(180px,1fr) 115px 90px 135px 24px; }
-#structuredScheduleModal .unified-task-items .external-production-row, #structuredScheduleModal .unified-task-items .external-shooting-row { grid-template-columns:24px; }
-.task-workload { position:absolute; width:166px; right:calc(100% + 16px); top:110px; padding:15px; box-sizing:border-box; background:#fff; border:1px solid #d6e1ed; border-radius:8px; color:#34465a; font:12px/1.6 'Microsoft YaHei UI',sans-serif; }
-.task-workload b { font-size:13px; }.workload-day { margin-top:16px; }.workload-line { display:flex; overflow:hidden; height:9px; background:#edf1f5; border-radius:3px; margin:7px 0; }.workload-line i { background:#568bd0; flex-shrink:0; }.workload-line em { background:#58aa94; flex-shrink:0; }.workload-day small { color:#687c90; }.workload-day strong { color:#ad641d; font-weight:600; }
-@media(max-width:1650px){.task-workload{position:static;width:auto;margin:0 26px 12px;display:flex;align-items:center;gap:20px;flex-wrap:wrap;}.workload-day{margin-top:0;min-width:140px;}}
-@media(max-width:800px){#structuredScheduleModal .unified-task-items .production-top-row,#structuredScheduleModal .unified-task-items .shooting-top-row{display:flex;flex-wrap:wrap;}#structuredScheduleModal .unified-task-items .video-row-meta{display:contents;}.task-workload{margin:0 16px 12px;}}
+#structuredScheduleModal .task-order-controls { align-self:start; }
 /* Content owns row height: never squeeze several lines into an equal flex slice. */
 .schedule-table tbody td { height:auto; }
 .schedule-table .cell { height:auto; min-height:56px; }
@@ -62,10 +49,7 @@
 .structured-card-work + .structured-card-work { margin-top:4px; }
 .schedule-table .structured-card-contact { margin-top:7px; padding-top:5px; border-top:1px solid #ffffff90; font-size:11px; font-weight:400; color:#4e6070; line-height:1.5; }
 .schedule-table .structured-card-badge { display:inline-block; margin-left:4px; vertical-align:middle; }
-#structuredScheduleModal .structured-modal { width:min(1240px,96vw); font-family:'Microsoft YaHei UI','Microsoft YaHei',sans-serif; }
-#structuredScheduleModal .structured-shared-fields:has(.task-order-controls) .structured-project-field { grid-column:1; }
-@media(min-width:1101px){#structuredScheduleModal .structured-modal:has(.task-workload){width:min(1100px,calc(100vw - 230px));margin-left:190px;}.task-workload{position:absolute;width:166px;right:calc(100% + 16px);top:110px;margin:0;display:block;}.workload-day{margin-top:16px;}}
-#structuredScheduleModal .structured-modal-body { padding:22px 26px; }
+
 #structuredScheduleModal .structured-item.video-work-item { display:block; padding:18px; border:1px solid #dce3eb; border-radius:8px; background:#fff; }
 .video-row-primary { display:grid; grid-template-columns:130px minmax(0,1fr) 24px; gap:16px; align-items:end; }
 .video-row-primary.revision-primary { grid-template-columns:130px minmax(0,1fr) 150px 24px; }
@@ -236,3 +220,172 @@
 .grade-S { background:#f1e4f8; color:#8857a4; }.grade-A { background:#e6e9fa; color:#616cb0; }.grade-B { background:#e2f0f9; color:#4481a5; }.grade-C { background:#e5f4ea; color:#4d8862; }.grade-D { background:#faf0d8; color:#9c823e; }.grade-E { background:#e6eff9; color:#527a9e; }.grade-F { background:#edf0f3; color:#7f8b99; }
 @media(max-width:900px) { .video-row-meta { grid-template-columns:125px minmax(140px,1fr) 125px 80px 110px; gap:9px; padding-right:0; } #structuredScheduleModal .structured-modal-body { padding:16px; } }
 @media(max-width:650px) { .video-row-primary { grid-template-columns:100px minmax(0,1fr) 22px; gap:10px; } .video-row-primary.revision-primary { grid-template-columns:100px minmax(0,1fr) 22px; } .revision-primary .revision-estimate { grid-row:2; grid-column:1/3; } .video-row-meta { grid-template-columns:1fr 1fr; } .video-row-meta .video-auto-field { min-width:0; } .video-extra-fields { grid-template-columns:1fr; } .guide-product-section header span { display:none; } }
+
+/* A single production sheet. The date rail and fields share the scroll area. */
+#structuredScheduleModal {
+  --ink:#302a40; --sub:#6a6679; --line:#e7e5ed; --action:#bb285d;
+  --mist:#f7f6fa; --mint:#126951;
+  background:rgb(35 26 49 / 38%);
+}
+#structuredScheduleModal .structured-modal {
+  width:min(1160px,96vw); max-height:94dvh; border:0; border-radius:18px;
+  margin:0; overflow:hidden; color:var(--ink); background:white;
+  font:14px/1.5 "Microsoft YaHei UI","PingFang SC",sans-serif;
+  box-shadow:0 20px 80px #25133330;
+}
+#structuredScheduleModal :is(.structured-modal-head,.structured-modal-foot) {
+  background:#fff; padding:17px 26px; border-color:var(--line);
+}
+#structuredScheduleModal .structured-modal-head h3 { font-size:21px; letter-spacing:.02em; color:var(--ink); }
+#structuredScheduleModal .structured-modal-head [data-role=context] { font-size:14px; color:var(--sub); }
+#structuredScheduleModal .structured-modal-head .schedule-title-notice { color:#ad3550; white-space:normal; }
+#structuredScheduleModal .btn { height:38px; border-radius:9px; padding:0 20px; font-size:14px; box-shadow:none; background:#fff; color:var(--ink); border:1px solid var(--line); }
+#structuredScheduleModal .structured-modal-head .btn { width:34px; height:34px; padding:0; background:var(--mist); border:0; }
+#structuredScheduleModal .btn.btn-p { color:white; background:var(--action); border-color:var(--action); padding:0 26px; }
+#structuredScheduleModal .btn:hover { filter:brightness(.95); }
+#structuredScheduleModal .structured-modal-body {
+  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:20px;
+  padding:22px 26px; min-height:0; overscroll-behavior:contain;
+}
+#structuredScheduleModal .structured-modal-body:has(.task-workload) { grid-template-columns:200px minmax(0,1fr); padding-left:0; }
+#structuredScheduleModal .structured-modal-body:has(.task-workload) > :not(.task-workload) { grid-column:2; }
+#structuredScheduleModal .task-workload {
+  position:static; grid-row:1 / span 2; grid-column:1; width:auto; margin:-22px 0;
+  border:0; border-right:1px solid var(--line); border-radius:0; background:var(--mist);
+  display:flex; flex-direction:column; padding:24px 18px; gap:24px; color:var(--sub); font:inherit;
+}
+#structuredScheduleModal .task-workload b { color:var(--ink); font-size:14px; }
+#structuredScheduleModal .task-workload p { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 6px; font-size:13px; }
+#structuredScheduleModal .task-workload small { font-size:12px; color:var(--sub); }
+#structuredScheduleModal .workload-day { display:flex; flex-wrap:wrap; gap:8px; margin:13px 0 0; align-items:center; font-size:13px; font-variant-numeric:tabular-nums; }
+#structuredScheduleModal .workload-day small { color:var(--mint); }
+#structuredScheduleModal .workload-day.is-busy small { color:#9a4917; font-weight:600; }
+#structuredScheduleModal .structured-shared-fields:has(.task-order-controls) {
+  grid-template-columns:minmax(0,1.4fr) minmax(310px,1fr); padding:0; border:0; background:white;
+  gap:16px 22px; align-content:start;
+}
+#structuredScheduleModal .structured-shared-fields:has(.task-order-controls) .structured-project-field { grid-column:1; min-width:0; }
+#structuredScheduleModal .structured-detail-section { margin:0; min-width:0; }
+#structuredScheduleModal .structured-project-field .project-refresh-status:empty { display:none; }
+#structuredScheduleModal .structured-modal-body :is(.structured-shared-fields,.video-work-item) label { align-content:start; }
+#structuredScheduleModal :is(.structured-shared-fields,.video-work-item) label,
+#structuredScheduleModal .task-order-controls > div { display:grid; gap:6px; min-width:0; color:#494258; font-size:13px; font-weight:600; }
+#structuredScheduleModal .task-order-controls { display:grid; grid-template-columns:minmax(0,1fr) 108px; gap:16px; }
+#structuredScheduleModal .order-switch { display:flex; gap:4px; background:var(--mist); padding:4px; border-radius:10px; height:42px; }
+#structuredScheduleModal .order-switch button {
+  border:0; border-radius:7px; flex:1; color:var(--sub); background:none; cursor:pointer;
+  font:inherit; font-size:14px; padding:0;
+}
+#structuredScheduleModal .order-switch button:hover:not(:disabled) { color:var(--action); background:#fff; }
+#structuredScheduleModal .order-switch [aria-pressed=true] { color:var(--action); background:white; box-shadow:0 1px 5px #38243e20; }
+#structuredScheduleModal .order-switch button:disabled { cursor:default; }
+#structuredScheduleModal .structured-quantity,
+#structuredScheduleModal .revision-hours-stepper { height:42px; padding:3px; border:1px solid #dcd9e4; border-radius:10px; display:flex; justify-content:space-between; align-items:center; gap:0; background:white; }
+#structuredScheduleModal :is(.structured-quantity,.revision-hours-stepper) button {
+  border-radius:7px; background:var(--mist); color:var(--action); width:32px; height:32px; border:0; font-size:17px; cursor:pointer;
+}
+#structuredScheduleModal .structured-quantity button:disabled { cursor:default; color:#b4aebc; }
+#structuredScheduleModal .structured-quantity strong { color:var(--ink); }
+#structuredScheduleModal .structured-modal-body :is(input:not([type=checkbox]),select) {
+  font:500 14px/1.5 "Microsoft YaHei UI","PingFang SC",sans-serif;
+  width:100%; min-width:0; height:42px; border-radius:9px; padding:8px 11px;
+  border:1px solid #d9d6e2; background:#fff; color:var(--ink); box-shadow:0 1px 2px #26113305;
+}
+#structuredScheduleModal .structured-modal-body :is(input[readonly],input:disabled,select:disabled) {
+  background:var(--mist); border-color:transparent; color:#524d61; opacity:1; cursor:default;
+}
+#structuredScheduleModal .structured-modal-body input::placeholder { color:#837e91; }
+#structuredScheduleModal .structured-modal-body :is(input:not([type=checkbox]),select):focus,
+#structuredScheduleModal button:focus-visible { outline:3px solid #c32c6028; outline-offset:1px; border-color:var(--action); }
+#structuredScheduleModal .structured-modal-body .revision-hours-stepper input[type=number] { border:0; background:none; padding:0; height:32px; min-height:32px; }
+#structuredScheduleModal .structured-shared-fields .structured-refresh-projects,
+#structuredScheduleModal .directory-refresh-link,
+#structuredScheduleModal .structured-difficulty-link,
+#structuredScheduleModal .video-info-edit { font-size:13px; color:var(--action); border:0; padding:0; background:none; text-decoration:none; }
+#structuredScheduleModal .structured-missing-project { font-size:13px; color:var(--sub); }
+#structuredScheduleModal .structured-missing-project:disabled,
+#structuredScheduleModal .structured-missing-project:disabled + button { display:none; }
+#structuredScheduleModal .structured-detail-head { margin:0 0 12px; padding-top:17px; border-top:1px solid var(--line); }
+#structuredScheduleModal .structured-detail-head b { font-size:17px; }
+#structuredScheduleModal .work-empty { color:var(--sub); font-size:14px; margin:0; }
+#structuredScheduleModal .unified-task-items .structured-item.video-work-item { position:relative; padding:0; border:0; }
+#structuredScheduleModal .unified-task-items .video-work-item + .video-work-item { border-top:1px solid var(--line); padding-top:16px; border-radius:0; }
+#structuredScheduleModal .production-video-names { margin:0 0 14px; }
+#structuredScheduleModal .video-name-heading { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:6px; }
+#structuredScheduleModal .video-name-heading small { color:var(--sub); font-size:12px; }
+#structuredScheduleModal .video-info-edit { margin-left:auto; cursor:pointer; font-weight:600; }
+#structuredScheduleModal .video-work-item:has(.video-remove:not(:disabled)) .video-name-heading { padding-right:38px; }
+#structuredScheduleModal .unified-task-items .video-remove { position:absolute; top:-3px; right:0; height:26px; }
+#structuredScheduleModal .unified-task-items .video-work-item + .video-work-item .video-remove { top:12px; }
+#structuredScheduleModal .unified-task-items :is(.production-top-row,.shooting-top-row) {
+  display:grid; grid-template-columns:144px minmax(0,1fr) 134px 94px 106px;
+  padding:0; gap:12px; align-items:end; background:none;
+}
+#structuredScheduleModal .unified-task-items .shooting-top-row { grid-template-columns:minmax(0,1fr) 134px 94px 106px; }
+#structuredScheduleModal .unified-task-items .video-row-meta { display:contents; }
+#structuredScheduleModal .unified-task-items .video-auto-field output { min-height:42px; background:var(--mist); padding:7px 10px; color:#494258; font-size:13px; border:0; border-radius:9px; }
+#structuredScheduleModal .unified-task-items .video-points output { background:#e1f6ed; color:var(--mint); font-size:15px; justify-content:center; }
+#structuredScheduleModal .unified-task-items .revision-estimate { grid-column:1/3; }
+#structuredScheduleModal .structured-floating-results { padding:4px; border-color:var(--line); border-radius:12px; box-shadow:0 12px 32px #32243c21; }
+#structuredScheduleModal .structured-floating-results button { font-size:14px; border-radius:7px; border-bottom:0; }
+#structuredScheduleModal .structured-floating-results button:hover,
+#structuredScheduleModal .structured-floating-results button:focus-visible,
+#structuredScheduleModal .structured-floating-results button[data-highlighted],
+#structuredScheduleModal .structured-floating-results .video-create-option { color:var(--action); background:#fff0f4; }
+#structuredScheduleModal .structured-floating-results button[data-highlighted] { box-shadow:inset 3px 0 var(--action); }
+#structuredScheduleModal .structured-floating-results .video-create-option { position:sticky; bottom:0; font-weight:600; }
+#structuredScheduleModal .structured-floating-results .video-candidate-actions button { font-size:13px; }
+#structuredScheduleModal .structured-floating-results small { color:#656076; }
+#structuredScheduleModal .structured-modal-foot { flex-shrink:0; padding-block:14px; }
+#structuredScheduleModal .structured-modal-foot button { flex:none; }
+#structuredScheduleModal .structured-modal-foot .structured-error { font-size:14px; }
+@media(min-width:1101px) and (max-height:760px) {
+  #structuredScheduleModal .structured-modal-head { padding-block:12px; }
+  #structuredScheduleModal .structured-modal-body { gap:14px; padding-block:16px; }
+  #structuredScheduleModal .task-workload { margin-block:-16px; }
+  #structuredScheduleModal .structured-detail-head { padding-top:10px; margin-bottom:8px; }
+}
+@supports (appearance:base-select) {
+  #structuredScheduleModal select[data-action=ruleId]::picker(select) { max-height:min(440px,60vh); }
+  #structuredScheduleModal .video-work-item select option { white-space:normal; padding:11px 12px; }
+  #structuredScheduleModal .rule-option-score { background:#e6f5ed; padding:3px 8px; border-radius:6px; }
+  #structuredScheduleModal select option:checked { color:#9c1746; background:#fff0f4; }
+}
+.schedule-table .structured-entry.timeline-block {
+  border-radius:9px; box-shadow:inset 0 0 0 1px rgb(42 24 64 / 5%);
+  color:#2f3044; padding-inline:10px;
+}
+.schedule-table .structured-entry .structured-card-title { font-size:13px; font-weight:650; color:#2e2b40; line-height:1.45; }
+.schedule-table .structured-entry .structured-card-names { font-size:13px; font-weight:500; }
+.schedule-table .structured-entry .structured-card-contact { font-size:12px; color:#4d4b62; border-color:#3b2e501c; }
+@media(max-width:1100px) {
+  #structuredScheduleModal .structured-modal-body:has(.task-workload) { grid-template-columns:minmax(0,1fr); padding:20px; }
+  #structuredScheduleModal .structured-modal-body:has(.task-workload) > :not(.task-workload) { grid-column:1; }
+  #structuredScheduleModal .task-workload { grid-row:auto; order:3; margin:0; padding:14px; border:0; border-radius:10px; flex-direction:row; flex-wrap:wrap; }
+  #structuredScheduleModal .task-workload section { flex:1; min-width:170px; }
+  #structuredScheduleModal .task-workload { grid-row:3; }
+}
+@media(max-width:860px) {
+  #structuredScheduleModal .structured-shared-fields:has(.task-order-controls) { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; }
+  #structuredScheduleModal .structured-shared-fields:has(.task-order-controls) .structured-project-field,
+  #structuredScheduleModal .task-order-controls { grid-column:1/-1; }
+  #structuredScheduleModal .unified-task-items :is(.production-top-row,.shooting-top-row) { grid-template-columns:1.25fr 1fr 1fr; }
+  #structuredScheduleModal .unified-task-items .production-top-row label:has([data-action=ruleId]) { grid-column:2/-1; }
+  #structuredScheduleModal .unified-task-items .shooting-top-row label:has([data-action=ruleId]) { grid-column:1/-1; }
+  #structuredScheduleModal .video-work-item .video-auto-field output { font-size:12px; }
+}
+@media(max-width:570px) {
+  #structuredScheduleModal .structured-modal { width:100%; max-height:100dvh; border-radius:0; }
+  #structuredScheduleModal .structured-modal-body:has(.task-workload),
+  #structuredScheduleModal .structured-modal-head, #structuredScheduleModal .structured-modal-foot { padding:14px; gap:12px; }
+  #structuredScheduleModal .structured-modal-head .schedule-title-notice { grid-column:1/-1; font-size:12px; }
+  #structuredScheduleModal .structured-shared-fields:has(.task-order-controls) { grid-template-columns:minmax(0,1fr); }
+  #structuredScheduleModal .unified-task-items .production-top-row label:has(select) { grid-column:1/-1; }
+  #structuredScheduleModal .unified-task-items :is(.production-top-row,.shooting-top-row) { gap:10px 6px; }
+  #structuredScheduleModal .structured-modal-foot { flex-wrap:wrap; }
+  #structuredScheduleModal .structured-error:not(:empty) { width:100%; }
+  #structuredScheduleModal .structured-modal-foot button { flex:1; }
+  #structuredScheduleModal .structured-floating-results .video-candidate-row { flex-wrap:wrap; }
+  #structuredScheduleModal .video-candidate-pick { gap:3px; flex-wrap:wrap; }
+  #structuredScheduleModal .video-candidate-actions { gap:8px; padding:0 4px; }
+}

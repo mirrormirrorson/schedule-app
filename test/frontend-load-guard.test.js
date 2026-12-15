@@ -12,7 +12,7 @@ const state = {
   schedules: { w: { real: { cell: [{ note: '线上排班' }] } } },
 };
 const ok = body => ({ ok: true, json: async () => structuredClone(body) });
-function harness(responses, draft) {
+function harness(responses, draft, activate = true) {
   const store = new Map(), calls = [], timers = [], events = {}, messages = [];
   if (draft) store.set(OUTBOX, JSON.stringify(draft));
   const noop = () => {};
@@ -20,6 +20,7 @@ function harness(responses, draft) {
     window: { location: { origin: 'https://test.invalid' }, addEventListener: (k, f) => events[k] = f },
     document: { getElementById: () => null, addEventListener: (k, f) => events[k] = f },
     navigator: { onLine: true }, toast: msg => messages.push(msg),
+    currentUser: {id:'tester', name:'老师'}, ensureScheduleIdentity: () => true,
     localStorage: {
       getItem: key => store.get(key) ?? null,
       setItem: (k, v) => store.set(k, v),
@@ -37,11 +38,12 @@ function harness(responses, draft) {
   });
   const run = code => vm.runInContext(code, context);
   run(read('state-sync.js'));
+  if (activate) run('resumeIdentityOutbox()');
   return { context, run, store, calls, timers, events, messages };
 }
 
 test('first read fails closed, retry loads once before render, identity and presence', async () => {
-  const { context, run, store, calls, timers } = harness([null, ok(state)]);
+  const { context, run, store, calls, timers } = harness([null, ok(state)], null, false);
   const steps = [], button = {};
   Object.assign(context, {
     initDingTalkLogin: async () => true, getMonday: d => d, schedulePreviewNow: () => new Date(),
@@ -73,7 +75,7 @@ test('first read fails closed, retry loads once before render, identity and pres
 });
 
 test('failed and malformed reads never alter a genuine unsaved draft; retry restores it', async () => {
-  const draft = { version: 1, baseState: state, draftState: structuredClone(state), historyEntries: [{ id: 'h' }] };
+  const draft = { version: 1, baseState: state, draftState: structuredClone(state), historyEntries: [{ id: 'h', actorId: 'tester' }] };
   draft.draftState.schedules.w.real.cell[0].note = '未提交';
   const { run, calls, store, events } = harness([{ ok: false }, ok({}), ok(state)], draft);
   for (let i = 0; i < 2; ++i) {
@@ -92,7 +94,7 @@ test('failed and malformed reads never alter a genuine unsaved draft; retry rest
 test('old placeholder-root outbox is isolated before it can replace populated server groups', async () => {
   const groups = [1, 2, 3, 4].map(i => ({ id: 'g' + i }));
   const draft = {
-    version: 1, baseRevision: 0, baseState: { groups, schedules: {} },
+    version: 1, actorId: 'tester', baseRevision: 0, baseState: { groups, schedules: {} },
     draftState: { groups, weekGroups: { w: groups }, weekGroupLocked: { w: true }, schedules: {} },
   };
   const { run, calls, store } = harness([ok(state)], draft);
@@ -114,7 +116,7 @@ for (const mixed of [false, true]) {
       draftState.weekGroupLocked[week] = true;
     }
     if (mixed) draftState.schedules.w.real.cell[0].note = '本机新单';
-    const draft = { version: 1, baseRevision: 4449, baseState, draftState, historyEntries: mixed ? [{ id: 'h' }] : [] };
+    const draft = { version: 1, actorId: 'tester', baseRevision: 4449, baseState, draftState, historyEntries: mixed ? [{ id: 'h' }] : [] };
     const { run, calls, store } = harness([ok(state)], draft);
     assert.equal(await run('loadData()'), true);
     assert.equal(run('data.groups[0].id'), 'real');
@@ -137,7 +139,7 @@ test('group rejection without server state cannot force, loop, or lose draft/his
   events.online();
   run('requestSync()');
   assert.equal(timers.length, 1);
-  const saved = JSON.parse(store.get(OUTBOX));
+  const saved = JSON.parse(store.get(run('outboxStorageKey()')));
   assert.equal(saved.draftState.schedules.w.real.cell[0].note, '新单');
   assert.equal(saved.historyEntries[0].id, 'h');
   assert.equal(await run('loadData()'), true);

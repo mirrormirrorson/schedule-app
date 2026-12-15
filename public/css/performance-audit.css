@@ -1,0 +1,23 @@
+.manage-modal #manageTabs { overflow-x: auto; }
+.manage-modal #manageTabs .mtab { white-space: nowrap; flex-shrink: 0; }
+#panelAudit { font-size: 14px; line-height: 1.55; padding-bottom: 20px; }
+#panelAudit .audit-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#panelAudit :is(input,select) {
+  min-width:0; max-width:100%; border:1px solid var(--border); color:var(--text);
+  background:var(--card); border-radius:var(--radius-sm); padding:6px 9px; font:inherit;
+}
+#panelAudit :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+#panelAudit small { display:block; font-size:13px; color:var(--text2); }
+#auditTime, #auditSearch { margin-left:auto; }
+#auditStatus { padding:12px 0; margin:0; font-weight:600; }
+#auditRun:disabled { opacity:.65; cursor:wait; }
+#panelAudit .audit-scroll { margin-top:12px; max-height:40vh; overflow:auto; }
+#panelAudit table { width:100%; min-width:620px; table-layout:fixed; border-spacing:0; text-align:left; }
+#panelAudit :is(td,th) { padding:9px 8px; border-bottom:1px solid var(--border); overflow-wrap:anywhere; vertical-align:top; }
+#panelAudit th { position:sticky; top:0; background:var(--bg2); font-size:13px; }
+#panelAudit th:first-child { width:18%; }
+#panelAudit th:nth-child(2) { width:26%; }
+#panelAudit :is(th,td):is(:nth-child(3),:nth-child(4)) { width:10%; font-variant-numeric:tabular-nums; text-align:right; }
+#panelAudit td:nth-child(4) { font-weight:700; }
+#panelAudit tbody tr:hover { background:var(--cell-hover-bg); }
+@media(max-width:520px) { #auditSearch { width:100%; } #auditTime { margin-left:0; } }

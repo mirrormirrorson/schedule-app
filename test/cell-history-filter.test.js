@@ -70,6 +70,17 @@ test('appending one independent block is recorded as a new schedule entry', () =
   assert.deepEqual({ ...sandbox.captured[0].detail }, { old:'', new:'第二块' });
 });
 
+test('bulk deletes retain per-order history when a sibling is in conflict', () => {
+  const sandbox = changeHistorySandbox();
+  vm.runInContext(`logChanges([{
+    personId:'p1',dateStr:'2026-09-21',groupId:'g1',
+    oldVal:[{orderId:'A',note:'甲'},{orderId:'B',note:'乙'}],newVal:[]
+  }], 'bulk')`,sandbox);
+  assert.deepEqual(sandbox.captured.map(h=>[h.action,h.opId,h.orderIds[0],h.content]),[
+    ['delete','bulk','A','甲'], ['delete','bulk','B','乙']
+  ]);
+});
+
 test('cell history matches direct changes and both ends of moves', () => {
   const sandbox = historySandbox();
   const context = {

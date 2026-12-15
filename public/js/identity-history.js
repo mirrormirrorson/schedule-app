@@ -2,13 +2,69 @@
 // ========================= 3.0: 用户身份 & 审计历史 =========================
 let currentUser = null;
 const USER_KEY = 'schedule_directory_user_v2';
+let identityStale = false;
 
 function userName() { return (currentUser && currentUser.name) || '匿名'; }
 
+// The directory selection is shared by tabs, but an open form, undo stack and
+// offline batch belong to the user who started them. Never silently adopt a
+// different tab's selection or save an old form under the new user's name.
+function ensureScheduleIdentity(notify = false) {
+  if (window.ScheduleVirtualTutorial) return true;
+  if (!currentUser?.id || !currentUser.name) {
+    if (notify && typeof toast === 'function') toast('请先确认自己的姓名再操作');
+    return false;
+  }
+  if (dingTalkLoginRequired) return true;
+  const selected = currentUser.directoryPerson?.userId;
+  if (!identityStale && selected && localStorage.getItem(USER_KEY) === String(selected)) return true;
+  identityStale = true;
+  if (notify && !document.getElementById('identityChanged')) {
+    if (typeof cancelScheduleDrag === 'function') cancelScheduleDrag();
+    const dialog = document.createElement('dialog');
+    dialog.id = 'identityChanged';
+    dialog.className = 'modal';
+    dialog.style.margin = 'auto';
+    dialog.innerHTML = '<h3>排班身份已变更</h3><p class="modal-section">其他标签页切换了姓名，本页已暂停编辑。请刷新后核对右上角姓名再操作。</p><button class="btn btn-p">刷新并核对姓名</button>';
+    dialog.oncancel = event => event.preventDefault();
+    dialog.querySelector('button').onclick = () => location.reload();
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+  return false;
+}
+
+function checkTabIdentity() {
+  if (currentUser) ensureScheduleIdentity(true);
+}
+window.addEventListener('storage', event => {
+  if (event.key === USER_KEY || event.key === null) checkTabIdentity();
+});
+window.addEventListener('pageshow', checkTabIdentity);
+window.addEventListener('focus', checkTabIdentity);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkTabIdentity(); });
+
+async function activateScheduleUser(user) {
+  if (currentUser && (currentUser.id !== user.id || currentUser.directoryPerson?.userId !== user.directoryPerson?.userId)) {
+    cancelScheduleDrag();
+    undoStack = [];
+    redoStack = [];
+    clipData = null;
+    clearSelection();
+    updateUndoHint();
+  }
+  currentUser = user;
+  renderGreeting();
+  if (typeof resumeIdentityOutbox === 'function') await resumeIdentityOutbox();
+}
+
 function appendHistory(entries) {
   if (!entries || !entries.length) return;
+  if (!ensureScheduleIdentity(true)) return;
   pendingHistoryEntries.push(...entries.map(entry => {
     const item = cloneValue(entry);
+    item.user = currentUser.name;
+    item.actorId = currentUser.id;
     if (!item.id) item.id = `h_${newMutationId()}`;
     return item;
   }));
@@ -70,6 +126,7 @@ function logChanges(changes, opId, opMeta) {
       person: '', date: '', weekday: '',
       action: 'move',
       content: opMeta.content || '',
+      detail: { via: opMeta.via, ...(opMeta.originalOpId ? { originalOpId: opMeta.originalOpId } : {}) },
       fromLabel, toLabel,
       groupId: opMeta.groupId || '',
       fromPersonId: opMeta.fromPerson || '',
@@ -125,6 +182,29 @@ function logChanges(changes, opId, opMeta) {
       };
     });
   }
+  entries = entries.flatMap((entry, i) => {
+    const touched = entry.action === 'move' ? changes : [changes[i]];
+    const ids = new Set();
+    const map = list => new Map((Array.isArray(list) ? list : []).filter(row => row?.orderId).map(row => [row.orderId, row]));
+    for (const change of touched) {
+      const before = map(change.oldVal), after = map(change.newVal);
+      for (const id of [...before.keys(), ...after.keys()]) {
+        if (JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id))) ids.add(id);
+      }
+    }
+    // If just one of several deleted/edited orders conflicts, the remaining
+    // orders must still have their own history and notification candidates.
+    if (ids.size > 1 && touched.length === 1) {
+      const before = map(touched[0].oldVal), after = map(touched[0].newVal);
+      return [...ids].map(id => {
+        const action = !before.has(id) ? 'add' : !after.has(id) ? 'delete' : 'modify';
+        const detail = {old:before.get(id)?.note || '', new:after.get(id)?.note || ''};
+        return {...entry, action, detail, content:action === 'delete' ? detail.old : detail.new, orderIds:[id]};
+      });
+    }
+    if (ids.size) entry.orderIds = [...ids];
+    return [entry];
+  });
   appendHistory(entries);
 }
 
@@ -208,6 +288,10 @@ function closeUserMenu() {
 function showIdentityModal(forced = false) {
   if (dingTalkLoginRequired) { location.href = '/auth/dingtalk/start'; return; }
   if (document.getElementById('identityModal')) return;
+  if (currentUser && (!ensureScheduleIdentity(true) || hasPendingSync())) {
+    toast('请等待当前排班保存成功后再切换姓名');
+    return;
+  }
   const overlay = document.createElement('div');
   overlay.id = 'identityModal';
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;z-index:700;' + (forced ? 'cursor:default;' : '');
@@ -223,7 +307,7 @@ function showIdentityModal(forced = false) {
     </div>`;
   document.body.appendChild(overlay);
   const inp = overlay.querySelector('#identityNameInput');
-  let chosen=null,sequence=0,timer=null;
+  let chosen=null,sequence=0,timer=null,submitting=false;
   const results=overlay.querySelector('#identitySearchResults'),confirmButton=overlay.querySelector('#identityConfirm');
   inp.addEventListener('input',()=>{
     chosen=null;confirmButton.disabled=true;clearTimeout(timer);const ticket=++sequence,query=inp.value.trim();
@@ -242,15 +326,28 @@ function showIdentityModal(forced = false) {
   });
   inp.focus();
   const doConfirm = async () => {
+    if (submitting) return;
     if (!chosen || inp.value.trim()!==chosen.name) { inp.style.borderColor = '#ef4444'; return; }
+    const selection = chosen;
+    const previous = localStorage.getItem(USER_KEY);
+    submitting = confirmButton.disabled = inp.disabled = true;
     try {
-      const u = await identifyUser(chosen.userId);
-      currentUser = u;
-      localStorage.setItem(USER_KEY, chosen.userId);
-      renderGreeting();
+      const u = await identifyUser(selection.userId);
+      if (!overlay.isConnected) return;
+      if (localStorage.getItem(USER_KEY) !== previous || identityStale) {
+        alert('其他标签页已切换姓名，请刷新后核对');
+        return;
+      }
+      if (currentUser && hasPendingSync()) { toast('请等待当前排班保存成功后再切换姓名'); return; }
+      if (!u?.id || u.directoryPerson?.userId !== selection.userId || u.name !== selection.name) {
+        throw Error('姓名信息不一致');
+      }
+      localStorage.setItem(USER_KEY, selection.userId);
+      await activateScheduleUser(u);
       overlay.remove();
       if(typeof initNewUserGuide==='function')initNewUserGuide();
     } catch (e) { alert('提交失败，请重试'); }
+    finally { submitting = confirmButton.disabled = inp.disabled = false; }
   };
   overlay.querySelector('#identityConfirm').addEventListener('click', doConfirm);
   inp.addEventListener('keydown', e => {
@@ -265,12 +362,15 @@ function showIdentityModal(forced = false) {
 }
 
 async function initIdentity() {
-  if (dingTalkLoginRequired) { renderGreeting(); return; }
+  if (dingTalkLoginRequired) { await activateScheduleUser(currentUser); return; }
   const saved = localStorage.getItem(USER_KEY);
   if (saved) {
     try {
       const u = await identifyUser(saved);
-      if (u) { currentUser = u; renderGreeting(); return; }
+      if (u?.id && u.directoryPerson?.userId === saved && saved === localStorage.getItem(USER_KEY)) {
+        await activateScheduleUser(u);
+        return;
+      }
     } catch (e) {}
   }
   showIdentityModal(true);
@@ -731,6 +831,7 @@ function renderHistoryList() {
     summary.textContent = historyCellContext
       ? `该单元格共 ${h.length} 条修改记录（全部 ${allHistory.length} 条）`
       : `${weekLabel} · ${groupLabel} · 显示 ${h.length} 条（全部 ${allHistory.length} 条）`;
+    if (!dingTalkLoginRequired) summary.textContent += ' · 操作人取自当时网页所选身份';
   }
   if (!h.length) {
     list.innerHTML = historyCellContext
@@ -755,7 +856,8 @@ function renderHistoryList() {
       lastDate = dateLabel;
     }
 
-    const label = ACTION_LABEL[e.action] || e.action || '操作';
+    const via = e.action === 'move' && (e.detail?.via || '来源未记录');
+    const label = via ? '移动 · ' + via : ACTION_LABEL[e.action] || e.action || '操作';
     const cls = ACTION_LABEL[e.action] ? e.action : 'modify';
     const personAction = isPersonHistory(e);
     const personScope = personHistoryScope(e);

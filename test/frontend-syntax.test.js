@@ -24,6 +24,7 @@ test('all browser scripts parse as JavaScript', () => {
     '/js/structured-schedule.js?v=card-lines-20261123',
     '/js/schedule-core.js',
     '/js/management.js',
+    '/js/performance-audit.js',
     '/js/view-export.js',
     '/js/identity-history.js',
     '/js/permissions.js',

@@ -81,6 +81,12 @@ test('normal patch locks only metadata and returns state from memory', async () 
 
   assert.equal(result.state._revision, 8);
   assert.equal(result.state.groups[0].name, '新名称');
+  const queryCount = sql.length;
+  const update = store.deltas.since(7, await store.getMeta());
+  assert.equal(update._revision,8);
+  assert.deepEqual(update.delta,[{path:['groups'],after:{exists:true,value:result.state.groups}}]);
+  assert.equal(store.deltas.since(6,await store.getMeta()),null);
+  assert.equal(sql.length,queryCount);
   assert.equal(sql.some(text => /SELECT data/.test(text)), false);
   const updateSql = sql.find(text => /UPDATE app_state/.test(text));
   assert.doesNotMatch(updateSql, /RETURNING\s+data/i);

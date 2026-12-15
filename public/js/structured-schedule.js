@@ -132,13 +132,27 @@
   function projectMatchFor(name){const key=cleanText(name).normalize('NFC'),manual=globalThis.ScheduleProjectMatches?.[key];if(manual)return manual;const matches=(globalThis.ScheduleProjectCatalog||[]).filter(p=>cleanText(p.name).normalize('NFC')===key);return matches.length===1?matches[0]:null;}
 
   let visibleProjectColors=new Map();
-  const projectPalette=['#3773b7','#b54b68','#448c64','#9763b8','#bd7f24','#288f9c','#be5936','#7573bb','#809330','#bd5c95','#357f7a','#996143','#536dac','#b23c43','#6b8b50','#a16d9e','#5b829b','#aa8a39','#805baa','#389186','#ba7152','#627d36','#a04b7e','#4775a1'];
-  function configureProjectColors(names){
+  // The first twelve hues are intentionally spaced apart. Keep the same project
+  // stable when neighbouring rows are rearranged and avoid duplicates per week.
+  const projectPalette = [
+    '#497CF4','#EC6657','#12AD90','#A068EF','#E99D22','#DC589C',
+    '#239FCF','#7DAC30','#6D67DE','#EA8051','#299D73','#BF59C9',
+    '#4377BC','#D94969','#48BFA8','#8C8AED','#D0A316','#EA73BB',
+    '#39B5DC','#57AD4D','#BA7BF4','#C47237','#26A7AB','#A46998',
+  ];
+  function configureProjectColors(names) {
     const used=new Set();visibleProjectColors=new Map();
     for(const name of [...new Set(names.map(n=>cleanText(n).normalize('NFC')))].sort()){
-      let h=0;for(const c of name)h=(Math.imul(h,31)+c.codePointAt(0))>>>0;
-      let color;for(let n=0;n<projectPalette.length;n++){color=projectPalette[(h+n)%projectPalette.length];if(!used.has(color))break;}
-      if(used.has(color)){let n=visibleProjectColors.size;do{color='#'+((Math.imul(++n,2654435761)>>>0)&0xffffff).toString(16).padStart(6,'0');}while(used.has(color));}
+      const seed = [...name].reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))>>>0,0);
+      let color;
+      for(let offset=0;offset<projectPalette.length;offset++){
+        const i=12*Math.floor(offset/12)+(seed+offset)%12;
+        if(!used.has(projectPalette[i])){color=projectPalette[i]; break;}
+      }
+      if(!color) {
+        let n=visibleProjectColors.size;
+        do { color=hueColor((++n*137.508)%360, .64, .46+(n%5)*.025); } while(used.has(color));
+      }
       used.add(color);visibleProjectColors.set(name,color);
     }
   }
@@ -146,7 +160,9 @@
     const assigned=visibleProjectColors.get(cleanText(name).normalize('NFC'));if(assigned)return assigned;
     let hash=2166136261;
     for(const char of cleanText(name).normalize('NFC')) hash=Math.imul(hash ^ char.codePointAt(0),16777619)>>>0;
-    const hue=hash%360,s=.48+(hash%13)/100,l=.42;
+    return hueColor(hash%360,.65,.53);
+  }
+  function hueColor(hue,s,l) {
     const a=s*Math.min(l,1-l),f=n=>{const k=(n+hue/30)%12;return l-a*Math.max(-1,Math.min(k-3,9-k,1));};
     return '#'+[f(0),f(8),f(4)].map(v=>Math.round(v*255).toString(16).padStart(2,'0')).join('');
   }
@@ -232,7 +248,12 @@
 
   function videoField(video, index, slot = 0, shooting = false) {
     const external = !fullForm(editorState.entry);
-    return `<label class="video-name-field">${shooting ? '视频名称 ' + (slot+1) : '视频名称'}${!external&&video.videoId?`<button type="button" class="video-info-edit" data-action="editVideoInfo" data-index="${index}">编辑视频信息</button>`:''}<input type="text" maxlength="120" placeholder="${external ? '填写视频名称' : '搜索已有视频，或输入新名称新增'}" value="${escapeHtml(video.videoName)}" data-action="videoName" data-index="${index}" data-slot="${slot}" autocomplete="off">${external ? '' : `<div class="video-name-results" data-video-results="${index}:${slot}"></div>`}</label>`;
+    const suffix = shooting ? ' ' + (slot+1) : editorState.entry.items.length>1?' '+(index+1):'';
+    const linked = !external && video.videoId;
+    return `<div class="video-name-field">
+      <div class="video-name-heading"><label for="work-video-${index}-${slot}">视频名称${suffix}</label>
+      ${linked?`<button type="button" class="video-info-edit" data-action="editVideoInfo" data-index="${index}">编辑视频信息</button>` : external?'':'<small>选已有视频，或输入后点「＋ 新增」</small>'}</div>
+      <input id="work-video-${index}-${slot}" type="text" maxlength="120" placeholder="${external ? '填写视频名称' : '搜索已有视频，或输入新名称新增'}" value="${escapeHtml(video.videoName)}" data-action="videoName" data-index="${index}" data-slot="${slot}" autocomplete="off">${external ? '' : `<div class="video-name-results" data-video-results="${index}:${slot}"></div>`}</div>`;
   }
 
   function renderItem(item, index, canAdminOverride) {
@@ -245,14 +266,14 @@
     const expectedInput = `<label class="revision-estimate">预计修改时间（小时）<span class="revision-hours-stepper"><button type="button" data-action="hoursLess" data-index="${index}" aria-label="预计时间减少0.5小时">−</button><input type="number" min="0.1" step="any" data-action="expectedHours" data-index="${index}" value="${item.expectedHours || ''}" placeholder="如 0.5"><button type="button" data-action="hoursMore" data-index="${index}" aria-label="预计时间增加0.5小时">＋</button></span></label>`;
     const typeControl = editorState.entry.schemaVersion===2 ? '' : `<label>制作类型<select data-action="productionType" data-index="${index}">${placeholderOption('请选择制作类型',!item.productionType)}${optionHtml(PRODUCTION_TYPES, item.productionType)}</select></label>`;
     const removeControl = `<button type="button" class="video-remove" data-action="remove" data-index="${index}" aria-label="删除第${index + 1}项制作"${editorState.entry.items.length === 1 ? ' disabled' : ''}>×</button>`;
-    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}<label>制作内容<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${selectableRules(shooting ? '拍摄' : item.productType,item.ruleId).map(rule => ruleOptionHtml(rule,item.ruleId)).join('')}</select></label><label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label><label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)}` : '—'}</output></label><label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || '—')}</output></label></div>`;
+    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}<label>制作内容<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${selectableRules(shooting ? '拍摄' : item.productType,item.ruleId).map(rule => ruleOptionHtml(rule,item.ruleId)).join('')}</select></label><label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label><label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)} 分` : '—'}</output></label><label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || (rule?'待评估':'—'))}</output></label></div>`;
     if(!item.productionType) return `<article class="structured-item video-work-item" data-item-index="${index}"><div class="video-type-only">${typeControl}${removeControl}</div></article>`;
     if(shooting) return `<article class="structured-item video-work-item shooting-work-item" data-item-index="${index}"><div class="shooting-top-row${external ? ' external-shooting-row' : ''}">${typeControl}${videoInput}${meta}${removeControl}</div></article>`;
     return `<article class="structured-item video-work-item ${revision ? 'revision-work-item work-revision' : 'work-editing'}" data-item-index="${index}">
+      <div class="production-video-names">${videoInput}</div>
       <div class="production-top-row${external ? ' external-production-row' : revision ? ' revision-top-row' : ''}">
       ${typeControl}${meta}${revision && !external ? expectedInput : ''}${removeControl}
       </div>
-      <div class="production-video-names">${videoInput}</div>
     </article>`;
   }
 
@@ -265,9 +286,19 @@
     const projects = options.projects && options.projects.length ? options.projects : (globalThis.ScheduleProjectCatalog || []);
     const unified = entry.schemaVersion===2;
     const quantity=entry.taskType==='拍摄' ? entry.items[0].shootingQuantity||1 : entry.items.length;
-    const taskControls=unified ? `<div class="task-order-controls"><label>制作类型<select data-action="taskType"${options.mode==='edit'?' disabled':''}>${placeholderOption('请选择制作类型',!entry.taskType)}${optionHtml(PRODUCTION_TYPES,entry.taskType)}</select></label><label>条数<div class="structured-quantity"><button type="button" data-action="taskLess">−</button><strong>${quantity}</strong><button type="button" data-action="taskMore">＋</button></div></label></div>` : '';
+    const taskControls=unified ? `<div class="task-order-controls">
+      <div class="order-kind" role="group" aria-label="制作类型"><span>制作类型</span><div class="order-switch">
+        ${PRODUCTION_TYPES.map(type=>`<button type="button" data-action="taskType" value="${type}" aria-pressed="${type===entry.taskType}"${options.mode==='edit'?' disabled':''}>${type}</button>`).join('')}
+      </div></div>
+      <div class="order-count"><span>条数</span><div class="structured-quantity">
+        <button type="button" data-action="taskLess" aria-label="减少条数"${!entry.taskType||quantity<=1?' disabled':''}>−</button><strong>${quantity}</strong>
+        <button type="button" data-action="taskMore" aria-label="增加条数"${!entry.taskType?' disabled':''}>＋</button>
+      </div></div></div>` : '';
     modal.querySelector('[data-role="title"]').textContent = options.mode === 'edit' ? '编辑排班单' : '新增排班单';
-    modal.querySelector('[data-role="context"]').textContent = [options.personName, options.date].filter(Boolean).join(' · ');
+    const last = entry.endDate && entry.endDate!==options.date ? ' 至 '+entry.endDate.slice(5) : '';
+    modal.querySelector('[data-role="context"]').textContent = [options.personName, (options.date||'')+last].filter(Boolean).join(' · ');
+    const scrollBody=modal.querySelector('[data-role="body"]');
+    const previousScroll=scrollBody.scrollTop;
     modal.querySelector('[data-role="body"]').innerHTML = `
       <section class="structured-shared-fields"${!fullForm(entry) ? ' style="display:none"' : ''}>
         <label class="structured-contact-field"><span class="contact-label-head"><span>对接人</span><button type="button" class="directory-refresh-link" data-action="refreshDirectory">更新通讯录</button><span data-role="directory-refresh-status" class="directory-refresh-status" aria-live="polite"></span></span>
@@ -280,11 +311,11 @@
       </section>
       ${taskControls}
       <section class="structured-detail-section">
-        <div class="structured-detail-head"><div><b>视频明细</b></div>
+        <div class="structured-detail-head"><div><b>${entry.taskType==='拍摄'?'拍摄明细':'视频明细'}</b></div>
           ${unified?'':`<div class="structured-quantity"><button type="button" data-action="minus">−</button><strong>${entry.items.length}</strong><button type="button" data-action="plus">＋</button></div>`}
         </div>
         ${!fullForm(entry) ? '' : '<button type="button" class="structured-difficulty-link" data-action="guide">如何判定视频难度升级？</button>'}
-        <div class="structured-items${unified?' unified-task-items':''}">${unified&&!entry.taskType?'<p>选择制作类型后填写视频明细</p>':entry.items.map((item, index) => renderItem(item, index, Boolean(options.canAdminOverride))).join('')}</div>
+        <div class="structured-items${unified?' unified-task-items':''}">${unified&&!entry.taskType?'<p class="work-empty">先选制作类型，展开对应的明细。</p>':entry.items.map((item, index) => renderItem(item, index, Boolean(options.canAdminOverride))).join('')}</div>
         ${unified?'':'<button type="button" class="structured-add-next" data-action="plus">＋ 新增制作项</button>'}
       </section>`;
     let notice=modal.querySelector('.schedule-title-notice');if(!notice){notice=document.createElement('p');notice.className='schedule-title-notice';modal.querySelector('.structured-modal-head').insertBefore(notice,modal.querySelector('.structured-modal-head > button'));}notice.textContent='请按实际任务填写，取消请及时删除排班，转交请移动到实际执行老师，最终分数会由人工复核。';const difficultyLink=modal.querySelector('.structured-difficulty-link');if(difficultyLink)modal.querySelector('.structured-detail-head').appendChild(difficultyLink);
@@ -296,22 +327,38 @@
     }
     entry.items.forEach((item,index)=>{if(item.productionType==='修改'&&item.referenceLocked)modal.querySelectorAll(`[data-item-index="${index}"] [data-action="productType"],[data-item-index="${index}"] [data-action="ruleId"]`).forEach(el=>el.disabled=true);});
     renderWorkload();
+    scrollBody.scrollTop=previousScroll;
     if(unified&&entry.taskType==='剪辑'&&!options.copyMode){
-      entry.items.forEach((item,index)=>{if(!item.ratingLocked&&!options.entry?.items?.some(old=>old.id===item.id))return;const row=modal.querySelector(`[data-item-index="${index}"]`);row?.querySelectorAll('[data-action="productType"],[data-action="ruleId"]').forEach(input=>{input.disabled=true;input.title='同一视频沿用统一评分，多个剪辑排期不重复计基础分';});const name=row?.querySelector('[data-action="videoName"]');if(name)name.readOnly=true;});
+      entry.items.forEach((item,index)=>{
+        const saved=options.entry?.items?.some(old=>old.id===item.id);
+        if(!item.ratingLocked&&!saved)return;
+        const row=modal.querySelector(`[data-item-index="${index}"]`);
+        row?.querySelectorAll('[data-action="productType"],[data-action="ruleId"]').forEach(input=>{
+          input.disabled=true;
+          input.title='请从「编辑视频信息」调整制作内容和基础分';
+        });
+        const name=row?.querySelector('[data-action="videoName"]');
+        if(saved&&name){name.readOnly=true;name.title='请从「编辑视频信息」修改视频';}
+      });
       if(options.mode==='edit'){modal.querySelector('[data-action="projectSearch"]')?.setAttribute('disabled','');modal.querySelector('[data-action="missingProject"]')?.setAttribute('disabled','');}
     }
     modal.style.display = 'flex';
     const currentEditor = editorState;
-    if (!options.projectsLoaded && fullForm(entry)) fetch('/api/projects').then(response => response.json()).then(result => {
-      if (!result.ok || !Array.isArray(result.projects) || !result.projects.length) return;
+    if (!options.projectsLoaded && !currentEditor.loadingProjects && fullForm(entry)) { currentEditor.loadingProjects=true; fetch('/api/projects').then(response => response.json()).then(result => {
       if (editorState !== currentEditor) return;
       if(currentEditor.refreshingProjects || currentEditor.manuallyRefreshed) return;
+      const status = modal.querySelector('[data-role="project-refresh-status"]');
+      if (result.projectRefresh?.error && status) status.textContent = result.projects?.length
+        ? '项目更新暂时失败，已显示上次的列表。' : '项目列表暂不可用，可稍后重试或填写临时项目。';
+      if (!result.ok || !Array.isArray(result.projects) || !result.projects.length) return;
       globalThis.ScheduleProjectCatalog = result.projects;
       globalThis.ScheduleProjectMatches=result.matches||{};
       editorState.options.projects = result.projects;
       editorState.options.projectsLoaded = true;
+      const input=modal.querySelector('[data-action="projectSearch"]');
+      if(input && document.activeElement===input)renderProjectResults(input.value);
       document.dispatchEvent(new CustomEvent('structured-projects-ready'));
-    }).catch(() => {});
+    }).catch(() => {}).finally(()=>{currentEditor.loadingProjects=false;}); }
   }
 
   function showEditorError(message) {
@@ -324,10 +371,16 @@
     const {entry,options}=editorState,domain=globalThis.ScheduleDomain;
     if(!options.date)return;
     let gauge=document.querySelector('#structuredScheduleModal .task-workload');
-    if(!gauge){gauge=document.createElement('aside');gauge.className='task-workload';document.querySelector('#structuredScheduleModal .structured-modal').appendChild(gauge);}
+    if(!gauge){gauge=document.createElement('aside');gauge.className='task-workload';document.querySelector('#structuredScheduleModal .structured-modal-body').prepend(gauge);}
     const usage=domain.allocation(entry,options.date,RULES,options.occupied||{});
     const times=entry.items.map(item=>{const rule=RULES.find(r=>r.id===item.ruleId);return item.productionType==='修改'?(item.expectedHours?item.expectedHours+' 小时（填写值）':'待填写'):rule?.productType==='拍摄'?rule.duration:rule?.hours||'待评估';});
-    gauge.innerHTML='<b>参考制作时间</b>'+times.map((value,i)=>`<p>第${i+1}项：${escapeHtml(value)}</p>`).join('')+'<small>仅供安排参考，不代表实际工时或制作老师的绩效效率。</small><hr><b>已有排期</b>'+usage.days.map(day=>`<div class="workload-day"><span>${day.date.slice(5)}</span><small>${options.existingScheduleDays?.includes(day.date)||day.existing||options.unknownWorkload?.[day.date]?'已有排期，请协调':'暂无其他已登记排期'}</small></div>`).join('');
+    const days=usage.days.map(day=>{
+      const busy=options.existingScheduleDays?.includes(day.date)||day.existing||options.unknownWorkload?.[day.date];
+      return `<div class="workload-day${busy?' is-busy':''}"><span>${escapeHtml(day.date.slice(5))}</span><small>${busy?'已有排期，请协调':'暂无其他排期'}</small></div>`;
+    });
+    gauge.innerHTML='<section><b>已有排期</b>'+days.join('')+'</section><section><b>参考制作时间</b>'+
+      times.map((value,i)=>`<p>第 ${i+1} 项<strong>${escapeHtml(value)}</strong></p>`).join('')+
+      '<small>仅供排期参考，不代表实际工时或制作老师的绩效效率。</small></section>';
   }
 
   function chooseVideo(index, video, slot = 0) {
@@ -432,7 +485,7 @@
         if (editorState !== current || current.entry.items[index] !== item || current.videoSearchSequence[searchKey] !== sequence) return;
         if(projectIdentity!==JSON.stringify([current.entry.projectId,current.entry.projectName])) return;
         const box = document.querySelector(`#structuredScheduleModal [data-video-results="${searchKey}"]`);
-        if (!box) return;
+        if (!box || !box.parentElement.contains(document.activeElement)) return;
         current.videoResults[searchKey] = result.videos || [];
         box.innerHTML = current.videoResults[searchKey].map((video,i) => `<div class="video-candidate-row"><button type="button" class="video-candidate-pick" data-video-index="${i}" data-video-item="${index}" data-slot="${slot}"><span>${escapeHtml(video.name)}</span><small>${video.initialGrade ? '初稿 ' + escapeHtml(video.initialGrade) + ' · ' + escapeHtml(video.initialPoints) + ' 分' : '已有视频'}</small></button><span class="video-candidate-actions"><button type="button" data-video-manage="rename" data-candidate="${i}" data-index="${index}" data-slot="${slot}" aria-label="修改视频 ${escapeHtml(video.name)}">编辑信息</button><button type="button" data-video-manage="delete" data-candidate="${i}" data-index="${index}" data-slot="${slot}" aria-label="删除视频 ${escapeHtml(video.name)}">删除</button></span></div>`).join('') + (cleanText(query) && !current.videoResults[searchKey].some(video => video.name === cleanText(query)) ? `<button type="button" class="video-create-option" data-action="newVideo" data-index="${index}" data-slot="${slot}">＋ 新增《${escapeHtml(query)}》</button>` : !cleanText(query) ? '<p>输入视频名称搜索或新增</p>' : '');
         box.classList.add('is-open');
@@ -579,7 +632,7 @@
     editorState.contactResults = [];
     renderContactResults();
     const projectInput = document.querySelector('#structuredScheduleModal [data-action="projectSearch"]');
-    if (projectInput && editorState.entry.projectSource !== 'temporary') { projectInput.disabled = false; projectInput.placeholder = '输入项目名称搜索并选择'; }
+    if (projectInput && !(editorState.options.mode==='edit'&&editorState.entry.taskType==='剪辑') && editorState.entry.projectSource !== 'temporary') { projectInput.disabled = false; projectInput.placeholder = '输入项目名称搜索并选择'; }
   }
 
   function queueContactSearch(value) {
@@ -644,7 +697,25 @@
     const action = target.dataset.action;
     const index = Number(target.dataset.index);
     const entry = editorState.entry;
-    if(action==='taskType') {const previous=entry.taskType;entry.taskType=target.value;if(editorState.options.copyMode&&previous==='剪辑'&&target.value==='修改')entry.items=entry.items.map(item=>newItem({...item,productionType:'修改',expectedHours:0,referenceLocked:Boolean(item.videoId&&item.ruleId)}));else entry.items=[newItem({productionType:target.value})];renderEditor();if(target.value==='修改')loadRevisionReferences();return;}
+    if(action==='taskType') {
+      if(!PRODUCTION_TYPES.includes(target.value)||entry.taskType===target.value||editorState.options.mode==='edit')return;
+      const previous=entry.taskType;
+      entry.taskType=target.value;
+      if(previous && previous!=='拍摄' && target.value!=='拍摄'){
+        entry.items=entry.items.map(item=>newItem({...item,productionType:target.value,expectedHours:0,referenceLocked:Boolean(item.videoId&&item.ruleId)}));
+      } else {
+        // A shoot has no named videos. Keep the other draft while switching tabs.
+        if(previous)editorState[previous==='拍摄'?'shootDraft':'videoDraft']=entry.items;
+        const remembered=target.value==='拍摄'?editorState.shootDraft:editorState.videoDraft;
+        entry.items=remembered?.map(item=>item.productionType===target.value?item:newItem({...item,productionType:target.value,expectedHours:0}))||[newItem({productionType:target.value})];
+      }
+      editorState.linkageError='';
+      editorState.linkageToken=null;
+      editorState.linkagePending=0;
+      renderEditor();
+      if(target.value==='修改')loadRevisionReferences();
+      return;
+    }
     if (action === 'shootCount') { resizeShooting(index, target.value); return; }
     if (action === 'videoName' && entry.items[index]?.productionType === '拍摄') {
       const item=entry.items[index],slot=Number(target.dataset.slot);
@@ -657,7 +728,15 @@
     if (action === 'evidence') { uploadEvidence(target).catch(error => showEditorError(error.message)); return; }
     if (Number.isInteger(index) && index >= 0 && ['productionType', 'videoName', 'productType', 'difficulty', 'grade', 'score', 'ruleId', 'expectedHours', 'actualHours', 'remark'].includes(action)) {
       updateItem(index, action, target.value);
-      if (action === 'videoName' && fullForm(entry)) queueVideoSearch(index, target.value);
+      if (action === 'videoName' && fullForm(entry)) {
+        const row=target.closest('.video-work-item');
+        row?.querySelector('.video-info-edit')?.remove();
+        const product=row?.querySelector('[data-action="productType"]');
+        const content=row?.querySelector('[data-action="ruleId"]');
+        if(product)product.disabled=false;
+        if(content)content.disabled=!entry.items[index].productType;
+        queueVideoSearch(index,target.value);
+      }
       if (['difficulty', 'grade', 'productType', 'ruleId', 'productionType'].includes(action)) renderEditor();
       return;
     }
@@ -720,13 +799,16 @@
 
   async function resolveRevisionReferences(){
     const current=editorState;if(!current||current.entry.taskType!=='修改')return;
-    current.linkagePending=(current.linkagePending||0)+1;current.linkageError='';
+    const token=current.linkageToken={};
+    current.linkagePending=1;current.linkageError='';
     try{for(let index=0;index<current.entry.items.length;index++){const item=current.entry.items[index],id=item.videoId;if(!id)continue;
       const params=new URLSearchParams({projectId:current.entry.projectId,projectName:current.entry.projectName,query:item.videoName});
       const response=await fetch('/api/videos?'+params),result=await response.json();if(!response.ok||!result.ok)throw Error('视频资料读取失败，请重试');
-      if(editorState!==current)return;if(current.entry.items[index]!==item||item.videoId!==id)continue;
+      if(editorState!==current||current.linkageToken!==token)return;if(current.entry.items[index]!==item||item.videoId!==id)continue;
       const video=result.videos.find(value=>value.id===id);if(!video)throw Error('视频已失效，请重新输入或选择');chooseVideo(index,video);
-    }}catch(error){current.linkageError=error.message;if(editorState===current)showEditorError(error.message);}finally{current.linkagePending--;}
+    }}catch(error){
+      if(editorState===current&&current.linkageToken===token){current.linkageError=error.message;showEditorError(error.message);}
+    }finally{if(current.linkageToken===token)current.linkagePending=0;}
   }
   function loadRevisionReferences(){if(editorState)editorState.linkagePromise=resolveRevisionReferences();}
   async function saveEditor() {
@@ -838,7 +920,10 @@
       if(editorState.matchingProject){const current=editorState,sourceName=current.entry.projectName;if(!cleanText(sourceName)){showEditorError('请先填写临时项目全名');return;}fetch('/api/projects/match',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor:current.options.actor,sourceName,projectId:project.id})}).then(r=>r.json()).then(result=>{if(!result.ok)throw Error(result.error);globalThis.ScheduleProjectMatches=result.matches;if(editorState!==current)return;current.entry.projectId=project.id;current.entry.projectSource='catalog';current.matchingProject=false;renderEditor();}).catch(error=>showEditorError(error.message));return;}
       const sameProject=cleanText(editorState.entry.projectName).normalize('NFC')===cleanText(project.name).normalize('NFC');
       Object.assign(editorState.entry, { projectId: project.id, projectName: project.name, projectSource: 'catalog' });
-      if(!sameProject) editorState.entry.items.forEach(item => { item.videoId = '';item.shootingVideos?.forEach(video=>{video.videoId='';}); });
+      if(!sameProject) {
+        delete editorState.videoDraft;
+        editorState.entry.items.forEach(item => { item.videoId = '';item.ratingLocked=false;item.referenceLocked=false;item.shootingVideos?.forEach(video=>{video.videoId='';}); });
+      }
       const input = document.querySelector('#structuredScheduleModal [data-action="projectSearch"]');
       if (input) input.value = project.name;
       document.querySelector('#structuredScheduleModal [data-role="project-results"]').classList.remove('is-open');
@@ -854,6 +939,7 @@
     const target = event && event.target && event.target.closest ? event.target.closest('[data-action]') : null;
     if (!target) return;
     const action = target.dataset.action;
+    if(action==='taskType'&&editorState){onFieldChange(target);return;}
     if(action==='editVideoInfo'){event.preventDefault();editSelectedVideo(Number(target.dataset.index));return;}
     if(action==='manualProjectMatch'&&editorState){editorState.matchingProject=true;const input=document.querySelector('#structuredScheduleModal [data-action="projectSearch"]');input.disabled=false;input.placeholder='选择要关联的正式项目';input.value='';input.focus();renderProjectResults('');return;}
     if(['hoursMore','hoursLess'].includes(action)&&editorState){event.preventDefault();const index=Number(target.dataset.index),item=editorState.entry.items[index];item.expectedHours=adjustRevisionHours(item.expectedHours,action==='hoursMore'?.5:-.5);renderEditor();return;}
@@ -872,6 +958,8 @@
     if (['shootMore','shootLess'].includes(action)) { const index=Number(target.dataset.index);resizeShooting(index,editorState.entry.items[index].shootingQuantity+(action==='shootMore'?1:-1));return; }
     if (action === 'newVideo') { createVideo(Number(target.dataset.index),Number(target.dataset.slot||0)).catch(error => showEditorError(error.message)); return; }
     if (action === 'missingProject' && editorState) {
+      delete editorState.videoDraft;
+      for(const item of editorState.entry.items){item.videoId='';item.referenceLocked=false;item.ratingLocked=false;}
       editorState.entry.projectSource = editorState.entry.projectSource === 'temporary' ? 'catalog' : 'temporary';
       editorState.entry.projectId = ''; editorState.entry.projectName = ''; renderEditor(); return;
     }
@@ -891,13 +979,40 @@
     ['keydown', 'keyup', 'mousedown', 'mouseup', 'dblclick'].forEach(type => {
       modal.addEventListener(type, event => event.stopPropagation());
     });
+    modal.addEventListener('keydown',event=>{
+      if(event.isComposing || event.keyCode===229 || event.target.tagName!=='INPUT')return;
+      const field=event.target.closest('.structured-project-field,.structured-contact-field,.video-name-field');
+      const box=field?.querySelector('.is-open');
+      if(!box || !['ArrowDown','ArrowUp','Enter'].includes(event.key))return;
+      const choices=[...box.querySelectorAll('[data-contact-index],[data-project-index],[data-video-index],[data-action="newVideo"],[data-action="moreProjects"]')];
+      if(!choices.length)return;
+      event.preventDefault();
+      const selected=choices.findIndex(item=>item.hasAttribute('data-highlighted'));
+      if(event.key==='Enter'){
+        // Never create a video simply because Enter committed some typed text.
+        if(selected!==-1)choices[selected].click();
+        return;
+      }
+      choices[selected]?.removeAttribute('data-highlighted');
+      const next=event.key==='ArrowDown'?(selected+1)%choices.length:selected<=0?choices.length-1:selected-1;
+      choices[next].setAttribute('data-highlighted','');
+      choices[next].scrollIntoView({block:'nearest'});
+    });
     modal.addEventListener('click', handleClick);
-    modal.addEventListener('click',event=>{if(event.target.dataset.action==='videoName'&&editorState&&fullForm(editorState.entry))queueVideoSearch(Number(event.target.dataset.index),event.target.value,Number(event.target.dataset.slot||0));});
-    modal.addEventListener('focusin', event => { if (event.target.dataset.action === 'projectSearch') renderProjectResults(''); if (event.target.dataset.action === 'videoName' && editorState && fullForm(editorState.entry)) queueVideoSearch(Number(event.target.dataset.index), event.target.value, Number(event.target.dataset.slot||0)); });
+    modal.addEventListener('click',event=>{if(!event.target.readOnly&&event.target.dataset.action==='videoName'&&editorState&&fullForm(editorState.entry))queueVideoSearch(Number(event.target.dataset.index),event.target.value,Number(event.target.dataset.slot||0));});
+    modal.addEventListener('focusin', event => { if (event.target.dataset.action === 'projectSearch') renderProjectResults(''); if (!event.target.readOnly && event.target.dataset.action === 'videoName' && editorState && fullForm(editorState.entry)) queueVideoSearch(Number(event.target.dataset.index), event.target.value, Number(event.target.dataset.slot||0)); });
     modal.addEventListener('click', event => { if (!event.target.closest('.structured-project-field')) modal.querySelector('[data-role="project-results"]')?.classList.remove('is-open'); });
-    modal.addEventListener('input', event => {if(event.target.dataset.action!=='shootCount') onFieldChange(event.target);renderWorkload();});
+    // A project name is a query, not a selection. Handling the blur/change
+    // event again can erase a choice while replacing the old form DOM.
+    modal.addEventListener('input', event => {
+      const target=event.target;
+      if(target.tagName==='SELECT'||target.dataset.action==='shootCount')return;
+      onFieldChange(target);
+      if(target.dataset.action==='expectedHours')renderWorkload();
+    });
     modal.addEventListener('change', event => {
-      if (event.target && !['contact','videoName','evidence'].includes(event.target.dataset.action)) onFieldChange(event.target);
+      const target=event.target;
+      if(target.tagName==='SELECT'||target.dataset.action==='shootCount')onFieldChange(target);
     });
   }
 

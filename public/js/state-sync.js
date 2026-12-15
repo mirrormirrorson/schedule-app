@@ -2,6 +2,8 @@
 const STORAGE_KEY = 'schedule_v4';
 const OUTBOX_KEY = 'schedule_outbox_v1';
 const CONFLICT_BACKUP_KEY = 'schedule_conflict_backup_v1';
+let outboxActor = null;
+let outboxTab = '';
 const API_BASE = window.location.origin;
 const COLORS = ['#4f46e5','#f59e0b','#10b981','#ef4444','#8b5cf6','#ec4899','#06b6d4','#f97316','#14b8a6','#a855f7','#eab308','#0ea5e9','#d946ef','#22c55e','#f43f5e','#6366f1'];
 const DAY_NAMES = ['周一','周二','周三','周四','周五','周六','周日'];
@@ -17,6 +19,9 @@ let groupSyncBlocked = false;
 let syncRetryTimer = null;
 let pendingHistoryEntries = [];
 let inFlightHistoryEntries = [];
+// Keep the exact submitted operation until its outcome is known. Further edits
+// form a separate batch, even if the tab is reloaded before the acknowledgement.
+let retryBatch = null;
 let pollingTimer = null;
 let saveStatusKind = 'loading';
 let currentWeek = null; // 由 bootstrap.js 在全部功能脚本加载后初始化
@@ -77,18 +82,104 @@ function setSaveStatus(kind, text) {
   if(kind==='saved'&&typeof refreshFeishuSyncStatus==='function')refreshFeishuSyncStatus();
 }
 
-function readPersistentOutbox() {
+// The account ID is not the DingTalk directory ID. A tab keeps its namespace
+// on reload, and cannot clear a sibling's pending mutation on hide/unload.
+function outboxStorageKey(prefix = OUTBOX_KEY) {
+  return outboxActor ? prefix + ':' + encodeURIComponent(outboxActor.id) + ':' + outboxTab : null;
+}
+
+function canSendSync() {
+  return window.ScheduleVirtualTutorial || Boolean(outboxActor && currentUser?.id === outboxActor.id
+    && ensureScheduleIdentity() && (!retryBatch || retryBatch.actor?.id === outboxActor.id));
+}
+
+function readPersistentOutbox(key = outboxStorageKey()) {
+  if (!key || !outboxActor) return null;
   try {
-    const raw = JSON.parse(localStorage.getItem(OUTBOX_KEY));
+    const raw = JSON.parse(localStorage.getItem(key));
     if (!raw || raw.version !== 1 || !raw.draftState || !raw.baseState) return null;
+    if (raw.actorId && raw.actorId !== outboxActor.id) return null;
+    if (raw.retryBatch && raw.retryBatch.actor?.id !== outboxActor.id) return null;
+    const history = [...(raw.historyEntries || []), ...(raw.retryBatch?.historyEntries || [])];
+    if (history.some(h => (h.actorId && h.actorId !== outboxActor.id) || (h.user && h.user !== outboxActor.name))) return null;
+    if (key === OUTBOX_KEY && !raw.actorId && !raw.retryBatch) {
+      // Pre-upgrade drafts had no account ID. Never guess from the last
+      // selected login. Only a consistent history can identify a claimant.
+      if (!history.length || !history.every(h => h.actorId || h.user)) return null;
+      if (history.some(h => !h.actorId) &&
+          !confirm('发现旧版以“' + outboxActor.name + '”保存的未提交草稿。确认是你本人填写并恢复吗？取消会保留原草稿。')) return null;
+    }
     return raw;
   } catch (error) {
     return null;
   }
 }
 
-function writePersistentOutbox() {
+// Called only after identity-history has verified a directory selection or
+// session. The initial anonymous state read cannot claim or replay a draft.
+function resumeIdentityOutbox() {
+  if (!currentUser?.id || !ensureScheduleIdentity() || window.ScheduleVirtualTutorial) return;
+  if (outboxActor?.id === currentUser.id) return;
+  if (outboxActor && hasPendingSync()) return;
+  if (!outboxTab) {
+    try {
+      const tabKey = OUTBOX_KEY + ':tab';
+      // A newly opened/duplicated tab may receive a copy of sessionStorage.
+      const fresh = window.performance?.getEntriesByType('navigation')[0]?.type !== 'reload';
+      outboxTab = (!fresh && sessionStorage.getItem(tabKey)) || newMutationId();
+      sessionStorage.setItem(tabKey, outboxTab);
+    } catch (_) { outboxTab = newMutationId(); }
+  }
+  outboxActor = { id: currentUser.id, name: currentUser.name };
   if (!lastServerData) return;
+  if (restoreOwnedOutbox({...lastServerData, _revision:serverRevision, _updated:serverUpdated}, true)) {
+    saveLocal();
+    renderAll();
+  }
+  normalizePlaceholders();
+  if (syncRequested && !syncRejected) requestSync();
+}
+
+// Only a page that is actually leaving (not hidden or cached for Back) can
+// release its draft. Never offer another live tab's work as a recovery.
+function closedDraftKey() {
+  const prefix = OUTBOX_KEY + ':' + encodeURIComponent(outboxActor.id) + ':';
+  let newest = 0, selected = null;
+  for (let i = 0; i < localStorage.length; i++) {
+    const mark = localStorage.key(i);
+    if (!mark?.startsWith(prefix) || !mark.endsWith(':closed')) continue;
+    const stamp = Number(localStorage.getItem(mark));
+    if (stamp > newest) { selected = mark.slice(0, -7); newest = stamp; }
+  }
+  return selected;
+}
+
+function restoreOwnedOutbox(state, entering = false) {
+  if (!canSendSync() || !outboxActor) return false;
+  const own = readPersistentOutbox();
+  if (own) {
+    localStorage.removeItem(outboxStorageKey() + ':closed');
+    restoreOutboxAgainstServer(state, own);
+    return true;
+  }
+  if (!entering) return false;
+  const detached = closedDraftKey();
+  const source = detached || OUTBOX_KEY;
+  const draft = readPersistentOutbox(source);
+  if (!draft) return false;
+  if (detached && (!confirm('上次关闭排班页时还有你未保存的修改。现在恢复吗？取消会保留草稿。')
+      || !localStorage.getItem(source + ':closed'))) return false;
+  // Another page may have claimed the draft while the prompt was open.
+  if (!canSendSync() || localStorage.getItem(source) !== JSON.stringify(draft)) return false;
+  localStorage.setItem(outboxStorageKey(), JSON.stringify({...draft, actorId: outboxActor.id}));
+  localStorage.removeItem(source);
+  if (detached) localStorage.removeItem(source + ':closed');
+  restoreOutboxAgainstServer(state, draft);
+  return true;
+}
+
+function writePersistentOutbox() {
+  if (!lastServerData || !outboxActor) return;
   const draftState = editableSnapshot(data);
   const changes = buildPatches(lastServerData, draftState);
   const historyMap = new Map();
@@ -96,27 +187,32 @@ function writePersistentOutbox() {
     historyMap.set(entry.id || JSON.stringify(entry), cloneValue(entry));
   });
   const durableHistory = [...historyMap.values()];
-  if (!changes.length && !durableHistory.length) {
-    localStorage.removeItem(OUTBOX_KEY);
+  if (!changes.length && !durableHistory.length && !retryBatch) {
+    clearPersistentOutbox();
     return;
   }
-  localStorage.setItem(OUTBOX_KEY, JSON.stringify({
+  localStorage.setItem(outboxStorageKey(), JSON.stringify({
     version: 1,
+    actorId: outboxActor.id,
     groupConflict: groupSyncBlocked,
     savedAt: new Date().toISOString(),
     baseRevision: serverRevision,
     baseState: editableSnapshot(lastServerData),
     draftState,
+    retryBatch,
     historyEntries: durableHistory,
   }));
 }
 
 function clearPersistentOutbox() {
-  localStorage.removeItem(OUTBOX_KEY);
+  if (outboxActor) {
+    localStorage.removeItem(outboxStorageKey());
+    localStorage.removeItem(outboxStorageKey() + ':closed');
+  }
 }
 
 function hasPendingSync() {
-  if (syncInFlight || syncRequested || pendingHistoryEntries.length || inFlightHistoryEntries.length) return true;
+  if (retryBatch || syncInFlight || syncRequested || pendingHistoryEntries.length || inFlightHistoryEntries.length) return true;
   if (lastServerData && buildPatches(lastServerData, data).length) return true;
   return Boolean(readPersistentOutbox());
 }
@@ -147,16 +243,91 @@ function snapshotEqual(left, right) {
   return left.exists === right.exists && (!left.exists || valueEqual(left.value, right.value));
 }
 
-function rebaseDraft(serverState, baseState, draftState) {
+// Match a structured block across all its possible cells, so the source and
+// destination of a move are resolved together. Legacy cells have no stable IDs.
+function scheduleIndex(state) {
+  const index = new Map();
+  for (const [week, groups] of Object.entries(state.schedules || {})) {
+    for (const [group, cells] of Object.entries(groups || {})) {
+      for (const [cell, entries] of Object.entries(cells || {})) {
+        const path = ['schedules', week, group, cell];
+        if (!Array.isArray(entries) || entries.some(entry => !entry?.orderId)) {
+          index.set('cell:' + JSON.stringify(path), { path, entries });
+          continue;
+        }
+        for (const entry of entries) {
+          const key = 'order:' + entry.orderId;
+          if (index.has(key)) throw new Error('排班编号重复，请核对后重试');
+          index.set(key, { path, entry });
+        }
+      }
+    }
+  }
+  return index;
+}
+
+function mergeSchedules(merged, base, draft, conflicts, force) {
+  const before = scheduleIndex(base), local = scheduleIndex(draft), remote = scheduleIndex(merged);
+  const legacyCells = new Set();
+  for (const index of [before, local, remote]) {
+    for (const key of index.keys()) if (key.startsWith('cell:')) legacyCells.add(key.slice(5));
+  }
+  // A legacy or mixed cell is indivisible. Do not interpret changing its
+  // representation as a separate deletion and insertion.
+  if (legacyCells.size) {
+    for (const [index, state] of [[before,base],[local,draft],[remote,merged]]) {
+      for (const [key, item] of index) {
+        if (key.startsWith('order:') && legacyCells.has(JSON.stringify(item.path))) index.delete(key);
+      }
+      for (const encoded of legacyCells) {
+        const path = JSON.parse(encoded), cell = readSnapshotAtPath(state, path);
+        if (cell.exists) index.set('cell:' + encoded, { path, entries: cell.value });
+      }
+    }
+  }
+  for (const key of new Set([...before.keys(), ...local.keys()])) {
+    const old = before.get(key), mine = local.get(key), theirs = remote.get(key);
+    if (valueEqual(old, mine) || valueEqual(theirs, mine)) continue;
+    if (!valueEqual(old, theirs)) {
+      conflicts.push({ path: (mine || old).path, previousPath: old?.path, orderId: (mine || old).entry?.orderId });
+      if (!force) continue;
+    }
+    if (key.startsWith('cell:')) {
+      applyPatchToData(merged, { path: (mine || old).path, after: makeSnapshot(!!mine, mine?.entries) });
+      continue;
+    }
+    if (theirs) {
+      const entries = readSnapshotAtPath(merged, theirs.path).value;
+      const pos = entries.findIndex(item => item.orderId === theirs.entry.orderId);
+      if (mine && valueEqual(mine.path, theirs.path)) {
+        entries[pos] = mine.entry;
+        applyPatchToData(merged, { path: theirs.path, after: makeSnapshot(true, entries) });
+        continue;
+      }
+      entries.splice(pos, 1);
+      applyPatchToData(merged, { path: theirs.path, after: makeSnapshot(!!entries.length, entries) });
+    }
+    if (mine) {
+      const entries = readSnapshotAtPath(merged, mine.path).value || [];
+      applyPatchToData(merged, { path: mine.path, after: makeSnapshot(true, [...entries, mine.entry]) });
+    }
+  }
+}
+
+function rebaseDraft(serverState, baseState, draftState, force = false) {
   const intended = buildPatches(baseState, draftState);
   const merged = cloneValue(serverState);
   const conflicts = [];
+  if (intended.some(patch => patch.path[0] === 'schedules')) {
+    mergeSchedules(merged, baseState, draftState, conflicts, force);
+  }
   intended.forEach(patch => {
+    if (patch.path[0] === 'schedules') return;
     const current = readSnapshotAtPath(merged, patch.path);
     if (snapshotEqual(current, patch.after)) return;
     if (!snapshotEqual(current, patch.before)) {
       conflicts.push({ path: patch.path, server: current, yours: patch.after });
-      return;
+      if (!force) return;
     }
     applyPatchToData(merged, patch);
   });
@@ -165,7 +336,8 @@ function rebaseDraft(serverState, baseState, draftState) {
 
 function storeConflictBackup(state, conflicts) {
   try {
-    localStorage.setItem(CONFLICT_BACKUP_KEY, JSON.stringify({
+    if (!outboxActor) return;
+    localStorage.setItem(outboxStorageKey(CONFLICT_BACKUP_KEY), JSON.stringify({
       savedAt: new Date().toISOString(),
       state: editableSnapshot(state),
       conflicts: conflicts || [],
@@ -193,7 +365,7 @@ function restoreOutboxAgainstServer(serverPayload, outbox) {
   if (outbox && hasObsoleteGroupDraft(normalized.state, outbox)) {
     // Copy first (including history and baseline). If storage is full, do not
     // clear or replace the only copy of a genuine edit.
-    const recoveryKey = OUTBOX_KEY + '_group_conflict_' + (outbox.savedAt || Date.now());
+    const recoveryKey = outboxStorageKey() + '_group_conflict_' + (outbox.savedAt || Date.now());
     localStorage.setItem(recoveryKey, JSON.stringify(outbox));
     recoveredEdits = outbox.historyEntries?.length || buildPatches(outbox.baseState, outbox.draftState)
       .some(change => !['groups', 'weekGroups', 'weekGroupLocked'].includes(change.path[0]));
@@ -221,55 +393,74 @@ function restoreOutboxAgainstServer(serverPayload, outbox) {
   pendingHistoryEntries = Array.isArray(outbox.historyEntries)
     ? cloneValue(outbox.historyEntries)
     : [];
-  const rebased = rebaseDraft(
-    normalized.state,
-    editableSnapshot(outbox.baseState),
-    editableSnapshot(outbox.draftState),
-  );
-
-  if (!rebased.conflicts.length) {
-    data = rebased.merged;
-    syncRequested = rebased.intended.length > 0 || pendingHistoryEntries.length > 0;
-    writePersistentOutbox();
-    setSaveStatus(syncRequested ? 'unsaved' : 'saved',
-      syncRequested ? '已恢复未提交草稿' : '已保存');
+  if (outbox.retryBatch?.mutationId && Array.isArray(outbox.retryBatch.changes)
+      && Array.isArray(outbox.retryBatch.historyEntries)) {
+    retryBatch = outbox.retryBatch;
+    inFlightHistoryEntries = retryBatch.historyEntries;
+    const sent = new Set(inFlightHistoryEntries.map(h => h.id));
+    pendingHistoryEntries = pendingHistoryEntries.filter(h => !sent.has(h.id));
+    // The saved payload is replayed verbatim, not re-created against today's data.
+    lastServerData = editableSnapshot(outbox.baseState);
+    data = editableSnapshot(outbox.draftState);
+    syncRequested = true;
+    setSaveStatus('unsaved', '正在确认上次保存结果');
     return;
   }
+  resolveDraft(normalized.state, outbox.baseState, outbox.draftState, pendingHistoryEntries);
+}
 
-  storeConflictBackup(outbox.draftState, rebased.conflicts);
-  const keepMine = confirm(
-    `检测到上次关闭前有 ${rebased.conflicts.length} 处未同步内容，`
-    + '同时服务器上已有同事的新修改。\n\n'
-    + '点“确定”保留本机草稿并重新提交；点“取消”采用服务器版本。'
-  );
-  if (keepMine) {
-    const forced = cloneValue(normalized.state);
-    rebased.intended.forEach(patch => applyPatchToData(forced, patch));
-    data = forced;
-    syncRequested = true;
-    writePersistentOutbox();
-    setSaveStatus('unsaved', '已恢复本机草稿');
-  } else {
-    data = cloneValue(normalized.state);
-    pendingHistoryEntries = [];
-    clearPersistentOutbox();
-    setSaveStatus('saved', '已采用服务器版本');
+function historyConflicts(entry, conflicts) {
+  const cells = [[entry.personId, entry.date], [entry.fromPersonId,entry.fromDate], [entry.toPersonId,entry.toDate]]
+    .filter(([person,date]) => person && date).map(([person,date]) => person + '_' + date);
+  return conflicts.some(conflict => {
+    if (conflict.orderId && entry.orderIds?.length) return entry.orderIds.includes(conflict.orderId);
+    if (['schedules', 'timeOff'].includes(conflict.path[0])) {
+      return [conflict.path, conflict.previousPath].some(path => path &&
+        (path.length < 3 ? path[1] === entry.week : cells.includes(path.at(-1)) && (path[0] === 'timeOff' || !entry.groupId || path[2] === entry.groupId)));
+    }
+    return !cells.length;
+  });
+}
+
+function resolveDraft(serverState, base, draft, history) {
+  let { merged, conflicts } = rebaseDraft(serverState, base, draft);
+  if (conflicts.length) {
+    storeConflictBackup(draft, conflicts);
+    const cells = conflicts.slice(0, 4).map(({path}) => {
+      const key = path.at(-1);
+      const person = [...(serverState.internalPeople || []), ...(serverState.externalPeople || [])]
+        .find(p => key.startsWith(p.id + '_'));
+      return person ? person.name + ' · ' + key.slice(-10) : key;
+    });
+    const mine = confirm('有 ' + conflicts.length + ' 处内容与同事的修改冲突：' + cells.join('、')
+      + '\n\n只处理冲突项，其余修改会继续保存。\n确定：保留我的修改；取消：采用同事版本。');
+    if (mine) merged = rebaseDraft(serverState, base, draft, true).merged;
+    else history = history.filter(entry => !historyConflicts(entry, conflicts));
   }
+  data = merged;
+  pendingHistoryEntries = history;
+  syncRequested = history.length > 0 || buildPatches(serverState, data).length > 0;
+  writePersistentOutbox();
+  setSaveStatus(syncRequested ? 'unsaved' : 'saved', syncRequested ? '正在保存其余修改' : '已采用服务器版本');
 }
 
 async function loadData() {
+  const startedAt = serverRevision;
   setSaveStatus('loading');
   // Never use a cached or initial empty table as the server baseline. Read
   // the outbox only after the request, so a failed read cannot rewrite it.
   try {
     const res = await fetch(`${API_BASE}/api/state`, { cache: 'no-store' });
     const state = res.ok && await res.json();
-    if (!state || !Array.isArray(state.groups) || !Array.isArray(state.internalPeople)
-      || !state.schedules || typeof state.schedules !== 'object' || Array.isArray(state.schedules)
-      || !Number.isSafeInteger(state._revision) || state._revision < 0) {
+    if (!isScheduleResponse(state)) {
       throw new Error('state load failed');
     }
-    restoreOutboxAgainstServer(state, readPersistentOutbox());
+    if (state._revision < serverRevision || syncInFlight || (startedAt !== serverRevision && state._revision === serverRevision)) {
+      setSaveStatus(hasPendingSync() ? 'saving' : 'saved');
+      return true;
+    }
+    if (outboxActor && !canSendSync()) return false;
+    if (!restoreOwnedOutbox(state, !lastServerData)) restoreOutboxAgainstServer(state, null);
   } catch(e) {
     setSaveStatus('offline', '排班读取失败，请重试');
     return false;
@@ -277,7 +468,7 @@ async function loadData() {
   saveLocal();
 
   // 修复历史上被 \u2424 占位符污染的数据
-  normalizePlaceholders();
+  if (canSendSync()) normalizePlaceholders();
   startPolling();
   if (syncRequested) setTimeout(requestSync, 0);
   return true;
@@ -309,7 +500,7 @@ function normalizePlaceholders() {
 }
 
 function saveData() {
-  if (!lastServerData) return;
+  if (!lastServerData || !canSendSync()) return;
   saveLocal();
   setSaveStatus(navigator.onLine ? 'saving' : 'offline');
   writePersistentOutbox();
@@ -417,7 +608,7 @@ function newMutationId() {
 }
 
 function requestSync() {
-  if (!lastServerData) return;
+  if (!lastServerData || !canSendSync()) return;
   if (groupSyncBlocked) {
     writePersistentOutbox();
     setSaveStatus('conflict', '分组冲突，草稿已保留，请刷新');
@@ -434,82 +625,101 @@ function requestSync() {
   drainSyncQueue();
 }
 
-async function handleSyncConflict(payload, sentHistory) {
-  const serverState = editableSnapshot(payload.state || {});
-  const localState = editableSnapshot(data);
-  const intended = buildPatches(lastServerData, localState);
-  storeConflictBackup(localState, payload.conflicts || []);
-  setSaveStatus('conflict');
+function handleSyncConflict(payload, sentHistory) {
+  const server = sanitizeServerPayload(payload.state);
+  const base = lastServerData;
+  serverRevision = server.revision;
+  serverUpdated = server.updated;
+  lastServerData = server.state;
+  resolveDraft(server.state, base, data, sentHistory.concat(pendingHistoryEntries));
+  saveLocal();
+  if (!editing) renderAll();
+}
 
-  const count = (payload.conflicts || []).length;
-  const keepMine = confirm(
-    `检测到 ${count || 1} 处内容在你编辑期间已被同事修改。\n\n`
-    + '为避免静默覆盖，系统已暂停保存并在本机保留了你的版本。\n'
-    + '点“确定”保留我的修改；点“取消”采用服务器上的同事版本。'
-  );
-
-  serverRevision = Number((payload.state && payload.state._revision) || serverRevision);
-  serverUpdated = Number((payload.state && payload.state._updated) || Date.now());
-  lastServerData = cloneValue(serverState);
-
-  if (keepMine) {
-    // Retry only actual local edits; never copy unrelated stale server fields.
-    data = cloneValue(serverState);
-    intended.forEach(patch => applyPatchToData(data, patch));
-    pendingHistoryEntries = sentHistory.concat(pendingHistoryEntries);
-    syncRequested = true;
-    writePersistentOutbox();
-    setSaveStatus('saving');
-  } else {
-    data = cloneValue(serverState);
-    pendingHistoryEntries = [];
-    saveLocal();
-    clearPersistentOutbox();
-    setSaveStatus('saved', '已采用服务器版本');
-    renderAll();
-    toast('已采用服务器版本');
+function handleDeniedWeeks(payload, sentHistory) {
+  const denied = new Set(payload.deniedWeeks.map(String));
+  const base = lastServerData;
+  const draft = editableSnapshot(data);
+  // A cross-week move is one operation. Rolling back just its destination
+  // would turn a rejected move into a deletion from the open week.
+  const original = scheduleIndex(base), local = scheduleIndex(draft);
+  const moved = new Set();
+  for (const [key, before] of original) {
+    const after = local.get(key);
+    if (!before.entry || !after || denied.has(before.path[1]) === denied.has(after.path[1])) continue;
+    const id = before.entry.orderId;
+    moved.add(id);
+    if (denied.has(after.path[1])) {
+      const entries = readSnapshotAtPath(draft, before.path).value || [];
+      applyPatchToData(draft, { path: before.path, after: makeSnapshot(true, [...entries, before.entry]) });
+    } else {
+      const entries = readSnapshotAtPath(draft, after.path).value.filter(entry => entry.orderId !== id);
+      applyPatchToData(draft, { path: after.path, after: makeSnapshot(!!entries.length, entries) });
+    }
   }
+  // Undo the denied edits and their automatic week snapshots against the
+  // *old* baseline, then replay only our remaining work over the new state.
+  for (const root of ['schedules', 'timeOff', 'weekPeople', 'weekPeopleLocked', 'weekGroups', 'weekGroupLocked']) {
+    for (const week of denied) {
+      const path = [root, week];
+      const prior = readSnapshotAtPath(base, path);
+      if (prior.exists || draft[root]?.[week] !== undefined) applyPatchToData(draft, { path, after: prior });
+    }
+    if (!base[root] && draft[root] && !Object.keys(draft[root]).length) delete draft[root];
+  }
+  const history = sentHistory.concat(pendingHistoryEntries).filter(entry =>
+    !denied.has(entry.week) && !entry.orderIds?.some(id => moved.has(id)));
+  const server = sanitizeServerPayload(payload.state);
+  serverRevision = server.revision;
+  serverUpdated = server.updated;
+  lastServerData = server.state;
+  inFlightHistoryEntries = [];
+  resolveDraft(server.state, base, draft, history);
 }
 
 async function drainSyncQueue() {
-  if (syncInFlight || !lastServerData || syncRejected) return;
+  if (syncInFlight || !lastServerData || syncRejected || !canSendSync()) return;
   syncInFlight = true;
   setSaveStatus('saving');
   try {
-    while (syncRequested) {
+    while (syncRequested && canSendSync()) {
       syncRequested = false;
-      const sentData = editableSnapshot(data);
-      const changes = buildPatches(lastServerData, sentData);
-      const sentHistory = pendingHistoryEntries.splice(0);
-      inFlightHistoryEntries = cloneValue(sentHistory);
-      if (!changes.length && !sentHistory.length) {
-        clearPersistentOutbox();
-        setSaveStatus('saved');
-        continue;
+      if (!retryBatch) {
+        const changes = buildPatches(lastServerData, data);
+        if (!changes.length && !pendingHistoryEntries.length) {
+          clearPersistentOutbox();
+          setSaveStatus('saved');
+          continue;
+        }
+        retryBatch = {
+          mutationId: newMutationId(), changes, historyEntries: pendingHistoryEntries.splice(0),
+          actor: typeof currentUser !== 'undefined' && currentUser
+            ? { id: currentUser.id, name: currentUser.name } : null
+        };
       }
+      const sentData = editableSnapshot(lastServerData);
+      for (const patch of retryBatch.changes) applyPatchToData(sentData, patch);
+      const sentHistory = retryBatch.historyEntries;
+      inFlightHistoryEntries = sentHistory;
       writePersistentOutbox();
-
-      let res;
-      try {
-        res = await fetch(`${API_BASE}/api/state/patch`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mutationId: newMutationId(),
-            changes,
-            historyEntries: sentHistory,
-            actor: typeof currentUser !== 'undefined' && currentUser
-              ? { id: currentUser.id, name: currentUser.name }
-              : null
-          })
-        });
-      } catch (error) {
-        pendingHistoryEntries = sentHistory.concat(pendingHistoryEntries);
-        inFlightHistoryEntries = [];
+      const res = await fetch(`${API_BASE}/api/state/patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(retryBatch)
+      });
+      const payload = await res.json().catch(() => null) || {};
+      if (!canSendSync()) return; // keep the original batch under its original identity
+      // 5xx, timeouts and a truncated response may follow a successful commit.
+      const failed = !res.ok || !isScheduleResponse(payload.state);
+      if (failed && (res.status >= 500 || res.ok || [408,429].includes(res.status))) {
+        const error = new Error('保存结果未确认');
+        error.httpStatus = res.status;
         throw error;
       }
-
-      const payload = await res.json().catch(() => ({}));
+      if (payload.state && (!isScheduleResponse(payload.state) || payload.state._revision < serverRevision)) {
+        throw new Error('保存回执不完整或版本过旧');
+      }
+      retryBatch = null;
       if (res.status === 409) {
         inFlightHistoryEntries = [];
         if (payload.error === 'schedule_group_conflict' || !payload.state) {
@@ -525,41 +735,14 @@ async function drainSyncQueue() {
         await handleSyncConflict(payload, sentHistory);
         continue;
       }
-      if (res.status === 403 && payload.error === 'future schedule permission denied') {
-        inFlightHistoryEntries = [];
-        const deniedWeeks = new Set(Array.isArray(payload.deniedWeeks) ? payload.deniedWeeks.map(String) : []);
-        pendingHistoryEntries = sentHistory
-          .filter(entry => !deniedWeeks.has(String(entry && entry.week || '')))
-          .concat(pendingHistoryEntries);
-        const serverState = editableSnapshot(payload.state || lastServerData || {});
-        lastServerData = cloneValue(serverState);
-        serverRevision = Number((payload.state && payload.state._revision) || serverRevision);
-        serverUpdated = Number((payload.state && payload.state._updated) || serverUpdated || Date.now());
-        ['schedules', 'timeOff'].forEach(root => {
-          if (!data[root] || typeof data[root] !== 'object') data[root] = {};
-          deniedWeeks.forEach(week => {
-            if (serverState[root] && Object.prototype.hasOwnProperty.call(serverState[root], week)) {
-              data[root][week] = cloneValue(serverState[root][week]);
-            } else {
-              delete data[root][week];
-            }
-          });
-        });
-        if (typeof currentUser !== 'undefined' && currentUser && payload.user) {
-          currentUser = payload.user;
-          if (typeof renderGreeting === 'function') renderGreeting();
-        }
+      if (res.status === 403 && payload.error === 'future schedule permission denied'
+          && payload.state && Array.isArray(payload.deniedWeeks) && payload.deniedWeeks.length) {
+        handleDeniedWeeks(payload, sentHistory);
+        updateDeniedPermissions(payload.user);
         saveLocal();
         if (!editing) renderAll();
         toast('还未进入排班时间，请于周一下午 2:00 后再填写');
-        syncRequested = pendingHistoryEntries.length > 0
-          || (lastServerData && buildPatches(lastServerData, data).length > 0);
-        if (!syncRequested) {
-          clearPersistentOutbox();
-          setSaveStatus('saved', '未到时间的修改已撤回');
-        } else {
-          writePersistentOutbox();
-        }
+        if (!syncRequested) setSaveStatus('saved', '未到时间的修改已撤回');
         continue;
       }
       if (res.status === 403 && payload.error === 'radar permission denied') {
@@ -570,14 +753,7 @@ async function drainSyncQueue() {
           if (!lastServerData || !Object.prototype.hasOwnProperty.call(lastServerData, root)) delete data[root];
           else data[root] = cloneValue(lastServerData[root]);
         });
-        if (typeof currentUser !== 'undefined' && currentUser) {
-          currentUser = payload.user || {
-            ...currentUser,
-            isPermissionAdmin: false,
-            permissions: { canScoreRadar: false, canManageRadarFields: false },
-          };
-          if (typeof renderGreeting === 'function') renderGreeting();
-        }
+        updateDeniedPermissions(payload.user);
         saveLocal();
         if (!editing) renderAll();
         if (typeof renderManageTab === 'function') renderManageTab();
@@ -604,14 +780,17 @@ async function drainSyncQueue() {
       const serverState = editableSnapshot(payload.state);
       const remoteChanges = buildPatches(sentData, serverState);
       lastServerData = cloneValue(serverState);
-      data = cloneValue(serverState);
-      unsentChanges.forEach(patch => applyPatchToData(data, patch));
+      if (unsentChanges.length && remoteChanges.length) {
+        resolveDraft(serverState, sentData, latestLocal, pendingHistoryEntries);
+      } else {
+        data = unsentChanges.length ? latestLocal : cloneValue(serverState);
+      }
       serverRevision = Number(payload.state._revision || serverRevision);
       serverUpdated = Number(payload.state._updated || Date.now());
       saveLocal();
 
       if (remoteChanges.length && !editing) renderAll();
-      if (unsentChanges.length || pendingHistoryEntries.length) {
+      if (buildPatches(serverState, data).length || pendingHistoryEntries.length) {
         syncRequested = true;
         writePersistentOutbox();
       } else {
@@ -631,13 +810,40 @@ async function drainSyncQueue() {
     }, 3000);
   } finally {
     syncInFlight = false;
-    if (!syncRejected && !syncRequested && !pendingHistoryEntries.length
+    if (!retryBatch && !syncRejected && !syncRequested && !pendingHistoryEntries.length
       && lastServerData && !buildPatches(lastServerData, data).length) {
       clearPersistentOutbox();
       setSaveStatus('saved');
     }
-    if (!syncRejected && syncRequested && !syncRetryTimer) drainSyncQueue();
+    if (!syncRejected && syncRequested && !syncRetryTimer && canSendSync()) drainSyncQueue();
   }
+}
+
+function updateDeniedPermissions(user) {
+  if (typeof currentUser === 'undefined' || !currentUser) return;
+  const verified = user?.id === currentUser.id ? user : null;
+  currentUser.isPermissionAdmin = Boolean(verified?.isPermissionAdmin);
+  currentUser.permissions = verified?.permissions || { canScoreRadar: false, canManageRadarFields: false };
+  if (typeof renderGreeting === 'function') renderGreeting();
+}
+
+function isScheduleResponse(state) {
+  return !!state && Array.isArray(state.groups) && Array.isArray(state.internalPeople)
+    && !!state.schedules && typeof state.schedules === 'object' && !Array.isArray(state.schedules)
+    && Number.isSafeInteger(state._revision) && state._revision >= 0;
+}
+
+function expandScheduleUpdate(reply, baseline) {
+  if (!Array.isArray(reply?.delta)) return reply;
+  if (reply.from !== baseline || !(reply._revision > baseline)) return null;
+  const next = editableSnapshot(lastServerData);
+  for (const patch of reply.delta) {
+    if (!Array.isArray(patch?.path) || !EDITABLE_ROOTS.includes(patch.path[0])
+        || patch.path.some(key => typeof key !== 'string' || !key || ['__proto__','prototype','constructor'].includes(key))
+        || typeof patch.after?.exists !== 'boolean' || (patch.after.exists && !Object.hasOwn(patch.after, 'value'))) return null;
+    applyPatchToData(next, patch);
+  }
+  return {...next, _revision: reply._revision, _updated: reply._updated};
 }
 
 function startPolling() {
@@ -651,10 +857,18 @@ function startPolling() {
       if (res.ok) {
         const { _updated, _revision } = await res.json();
         if (saveStatusKind === 'offline' && !hasPendingSync()) setSaveStatus('saved');
-        if ((_revision || 0) > serverRevision && !syncInFlight && buildPatches(lastServerData, data).length === 0) {
-          const full = await fetch(`${API_BASE}/api/state`);
-          if (full.ok) {
-            restoreOutboxAgainstServer(await full.json(), readPersistentOutbox());
+        if (_revision > serverRevision && !hasPendingSync()) {
+          const baseline = serverRevision;
+          const response = await fetch(`${API_BASE}/api/state?since=${baseline}`, {cache:'no-store'});
+          const update = response.ok && await response.json();
+          if (!update || baseline !== serverRevision || hasPendingSync()) return;
+          let fresh = expandScheduleUpdate(update, baseline);
+          if (!isScheduleResponse(fresh) && Array.isArray(update.delta)) {
+            const full = await fetch(`${API_BASE}/api/state`, {cache:'no-store'});
+            fresh = full.ok && await full.json();
+          }
+          if (isScheduleResponse(fresh) && fresh._revision >= _revision && baseline === serverRevision && !hasPendingSync()) {
+            restoreOutboxAgainstServer(fresh, null);
             saveLocal();
             renderAll();
             if (syncRequested) requestSync();
@@ -683,6 +897,12 @@ window.addEventListener('beforeunload', event => {
   writePersistentOutbox();
   event.preventDefault();
   event.returnValue = '';
+});
+
+window.addEventListener('pagehide', event => {
+  if (event.persisted || !outboxActor) return;
+  const key = outboxStorageKey();
+  if (localStorage.getItem(key)) localStorage.setItem(key + ':closed', String(Date.now()));
 });
 
 document.addEventListener('visibilitychange', () => {

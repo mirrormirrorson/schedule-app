@@ -38,7 +38,9 @@ function updatePermissionTabVisibility() {
   if (dingtalkTab) dingtalkTab.style.display = isPermissionAdmin() ? '' : 'none';
   const feedbackTab = document.getElementById('feedbackManageTab');
   if(feedbackTab)feedbackTab.style.display=isPermissionAdmin()?'':'none';
-  if (!isPermissionAdmin() && ['permissions','dingtalk','feedback'].includes(manageActiveTab)) { document.getElementById('feedbackList')?.replaceChildren();switchManageTab('people'); }
+  const auditTab = document.getElementById('auditManageTab');
+  if (auditTab) auditTab.style.display = isPermissionAdmin() ? '' : 'none';
+  if (!isPermissionAdmin() && ['permissions','dingtalk','feedback','audit'].includes(manageActiveTab)) { document.getElementById('feedbackList')?.replaceChildren();switchManageTab('people'); }
 }
 
 function permissionUserCard(user) {

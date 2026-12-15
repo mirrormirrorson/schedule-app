@@ -8,13 +8,15 @@ function openManageModal() {
 }
 
 function closeManageModal() {
+  if (manageActiveTab === 'audit') clearPerformanceAudit();
   document.getElementById('manageModal').style.display = 'none';
   renderAll();
 }
 
 function switchManageTab(tab) {
   if(tab === 'conditions') return; // Retired UI; preserve stored legacy rules without applying them.
-  if (['permissions','dingtalk','feedback'].includes(tab) && !isPermissionAdmin()) return;
+  if (['permissions','dingtalk','feedback','audit'].includes(tab) && !isPermissionAdmin()) return;
+  if (manageActiveTab === 'audit' && tab !== 'audit') clearPerformanceAudit();
   manageActiveTab = tab;
   document.querySelectorAll('.mtab').forEach(t => t.classList.remove('active'));
   document.querySelector(`.mtab[onclick="switchManageTab('${tab}')"]`).classList.add('active');
@@ -25,6 +27,7 @@ function switchManageTab(tab) {
     tab === 'permissions' ? '账号权限只对张雅镜、林俊凯和简慧仪开放。' : '选择配色主题与字体样式。';
   const resolvedHint = tab === 'dingtalk'
     ? '绑定人员对应的钉钉 userId；排班保存成功后才会异步私发，不影响排班保存。'
+    : tab === 'audit' ? '只读核对制作老师的绩效，不会改分。空白表示待评分，0 分表示已确认不给分。'
     : tab === 'feedback' ? '仅管理员可查看反馈；处理后可标记状态并填写备注。' : hint;
   const hintEl = document.getElementById('manageHint');
   hintEl.textContent = resolvedHint;
@@ -172,6 +175,8 @@ function renderManageTab() {
     loadDingTalkNotificationSettings();
   } else if (manageActiveTab === 'feedback') {
     loadFeedbackPanel();
+  } else if (manageActiveTab === 'audit') {
+    initPerformanceAudit();
   }
 }
 

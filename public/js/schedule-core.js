@@ -28,16 +28,27 @@ function selectScheduleBlock(block,event={}){
  document.querySelectorAll('#overviewTable .task-selected').forEach(el=>el.classList.remove('task-selected'));
  if(event.ctrlKey||event.metaKey||event.shiftKey){selectedScheduleBlock=null;return;}
  const {gid,pid,date,idx}=block.dataset,entries=getEntries(gid,pid,date),index=Number(idx);
- if(!entries[index])return;selectedScheduleBlock={group:gid,personId:pid,date,index,snapshot:JSON.stringify(entries)};block.classList.add('task-selected');
+ if(!entries[index] || (block.dataset.orderId && block.dataset.orderId !== entries[index].orderId))return;
+ selectedScheduleBlock={group:gid,personId:pid,date,index,snapshot:JSON.stringify(entries)};block.classList.add('task-selected');
 }
 document.addEventListener('mousedown',event=>{if(event.target.closest?.('#overviewTable .ov-cell')&&!event.target.closest('.ov-block')){selectedScheduleBlock=null;document.querySelectorAll('#overviewTable .task-selected').forEach(el=>el.classList.remove('task-selected'));}},true);
 function deleteSelectedScheduleBlock(){
  const selected=selectedScheduleBlock;if(!selected)return false;
  if(!requireScheduleWeekEdit(window.ScheduleDomain.weekFor(selected.date)))return true;
  const entries=getEntries(selected.group,selected.personId,selected.date);
- if(JSON.stringify(entries)!==selected.snapshot){selected.invalidated=true;toast('排班已更新，请重新选择要删除的单');renderAll();return true;}
- const next=entries.filter((_,index)=>index!==selected.index);
+ const target=selected.invalidated ? -1 : unchangedBlockIndex(entries,JSON.parse(selected.snapshot),selected.index);
+ if(target<0){selected.invalidated=true;toast('排班已更新，请重新选择要删除的单');renderAll();return true;}
+ const next=entries.filter((_,index)=>index!==target);
  applyConfirmedScheduleChanges([{personId:selected.personId,dateStr:selected.date,groupId:selected.group,oldVal:entries,newVal:next}],{type:'deleteBlock'});return true;
+}
+// The original index is meaningful only in the captured snapshot. Old text
+// blocks have no stable ID, so require their entire cell to be unchanged.
+function unchangedBlockIndex(entries, snapshot, index) {
+  const original = snapshot[index];
+  if (!original) return -1;
+  if (!original.orderId) return JSON.stringify(entries) === JSON.stringify(snapshot) ? index : -1;
+  const found = entries.findIndex(entry => entry.orderId === original.orderId);
+  return found >= 0 && JSON.stringify(entries[found]) === JSON.stringify(original) ? found : -1;
 }
 function esc(s) { const d=document.createElement('div'); d.textContent=s; return d.innerHTML; }
 function calendarDayInfo(date) {
@@ -74,6 +85,7 @@ function canEditScheduleWeek(weekKey = wsKey(), now = typeof schedulePreviewNow=
   return true;
 }
 function requireScheduleWeekEdit(weekKey = wsKey(), notify = true) {
+  if (typeof ensureScheduleIdentity === 'function' && !ensureScheduleIdentity(notify)) return false;
   const allowed = canEditScheduleWeek(weekKey);
   if (!allowed && notify) toast('还未进入排班时间，请于周一下午 2:00 后再填写');
   return allowed;
@@ -307,9 +319,41 @@ function showPastDeletionConfirmation(removals,onConfirm){
   overlay.innerHTML=`<section class="support-dialog" role="dialog" aria-modal="true" aria-labelledby="pastDeletionTitle"><header><h3 id="pastDeletionTitle">确认删除过往排班</h3></header><div class="support-body"><p>这个排班关联到制作老师的绩效，是否删除？</p><p>${removals.length>1?`本次涉及 ${removals.length} 条过往排班。`:''}请先确认档期确已释放。</p></div><footer><button class="btn" type="button" data-cancel>取消</button><button class="btn btn-p" type="button" data-confirm>该排班已释放，确认删除</button></footer></section>`;
   document.body.appendChild(overlay);const close=()=>overlay.remove();overlay.querySelector('[data-cancel]').onclick=close;overlay.querySelector('[data-confirm]').onclick=()=>{close();onConfirm();};overlay.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Escape')close();if(event.key==='Tab'){event.preventDefault();const buttons=[...overlay.querySelectorAll('button')];buttons[(buttons.indexOf(document.activeElement)+1)%2].focus();}});overlay.querySelector('[data-cancel]').focus();
 }
+// Apply only the orders this action actually changed. An unrelated order may
+// have been added, moved or edited while the user was deciding what to do.
+function mergeOrderChanges(before, desired, current) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (same(before, current)) return desired;
+  if ([...before, ...desired].some(entry => !entry.orderId)) return null;
+  const old = new Map(before.map(entry => [entry.orderId, entry]));
+  const next = new Map(desired.map(entry => [entry.orderId, entry]));
+  const affected = new Set([...old.keys(), ...next.keys()]);
+  for (const id of affected) {
+    if (same(old.get(id), next.get(id))) {
+      affected.delete(id);
+      continue;
+    }
+    if (!same(old.get(id), current.find(entry => entry.orderId === id))) return null;
+  }
+  const merged = current
+    .filter(entry => !affected.has(entry.orderId) || next.has(entry.orderId))
+    .map(entry => affected.has(entry.orderId) ? next.get(entry.orderId) : entry);
+  desired.forEach((entry, index) => {
+    if (!old.has(entry.orderId)) merged.splice(index, 0, entry);
+  });
+  return merged;
+}
+
 function applyConfirmedScheduleChanges(changes,opMeta,confirmedPast=false){
+  if (typeof ensureScheduleIdentity === 'function' && !ensureScheduleIdentity(true)) return false;
   const cloned=JSON.parse(JSON.stringify(changes));
-  for(const ch of cloned){const group=ch.groupId||activeGroupId;if(JSON.stringify(getEntries(group,ch.personId,ch.dateStr))!==JSON.stringify(normEntries(ch.oldVal))){toast('排班已被更新，请重新确认后操作');return false;}}
+  for (const ch of cloned) {
+    const current = getEntries(ch.groupId || activeGroupId, ch.personId, ch.dateStr);
+    const next = mergeOrderChanges(normEntries(ch.oldVal), normEntries(ch.newVal), current);
+    if (!next) { toast('排班已被更新，请重新确认后操作'); return false; }
+    ch.oldVal = current;
+    ch.newVal = next;
+  }
   for(const ch of cloned)setEntries(ch.groupId||activeGroupId,ch.personId,ch.dateStr,ch.newVal||[]);
   if(pushUndo(cloned,opMeta,{confirmedPast})===false)return false;
   saveData();if(opMeta?.type==='deleteBlock')selectedScheduleBlock=null;renderAll();return true;
@@ -324,6 +368,10 @@ function reviewLegacyMigration(changes,opMeta){
  if(!entries.length)return;toast('旧排班移入新版日期，请补齐信息；取消不会移动原单');
  setTimeout(()=>form.openCopyReview({entries,contexts,migration:true,actor:currentUser?{id:currentUser.id,name:currentUser.name}:null,validate(){const after=JSON.parse(JSON.stringify(data));for(const change of planned){const week=window.ScheduleDomain.weekFor(change.dateStr),group=change.groupId||activeGroupId;after.schedules[week]||={};after.schedules[week][group]||={};after.schedules[week][group][skey(change.personId,change.dateStr)]=change.newVal||[];}window.ScheduleDomain.validateTransition(data,after);},onConfirm:()=>applyConfirmedScheduleChanges(planned,opMeta)}),0);
 }
+function scheduleOperationId() {
+  return 'op_' + Date.now() + '_' + (++_opSeq) + '_' + Math.random().toString(36).slice(2, 6);
+}
+
 function pushUndo(changes, opMeta, options={}) {
   if (changes.length === 0) return;
   // Validate the whole logical operation before creating history/outbox entries.
@@ -335,68 +383,102 @@ function pushUndo(changes, opMeta, options={}) {
     const removed=window.ScheduleDomain.pastRemovals(before,data);
     if(removed.length&&!options.confirmedPast){const planned=JSON.parse(JSON.stringify(changes)),meta=opMeta;data=before;renderAll();showPastDeletionConfirmation(removed,()=>{if(applyConfirmedScheduleChanges(planned,meta,true)&&meta?.type==='copy')window.ScheduleStructuredEditor.closeCopyReview();});return false;}
   }
-  const opId = 'op_' + Date.now() + '_' + (++_opSeq) + '_' + Math.random().toString(36).slice(2, 6);
+  const opId = scheduleOperationId();
   logChanges(changes, opId, opMeta);
-  undoStack.push({ changes, groupId: activeGroupId, week: wsKey(), opId });
+  // Use the committed values: moving a block normalizes its dates and identity.
+  const recorded = changes.map(ch => ({
+    ...ch, oldVal: normEntries(ch.oldVal),
+    newVal: getEntries(ch.groupId || activeGroupId, ch.personId, ch.dateStr),
+  }));
+  undoStack.push({
+    changes: recorded, groupId: activeGroupId, week: wsKey(), opId,
+    actorId: currentUser?.id, move: opMeta?.type === 'move' ? { ...opMeta } : null,
+  });
   if (undoStack.length > MAX_UNDO) undoStack.shift();
   redoStack = [];
   updateUndoHint();
   return true;
 }
 
-function undoActionWritesIntoTimeOff(action, valueKey) {
-  return Boolean(action && action.changes && action.changes.some(change => {
-    const value = Array.isArray(change[valueKey]) ? change[valueKey] : [];
-    return value.length > 0 && getTimeOff(change.personId, change.dateStr, action.week);
-  }));
-}
-
-function validateHistoryTransition(action,valueKey){
-  const after=JSON.parse(JSON.stringify(data));
-  for(const ch of action.changes){const week=window.ScheduleDomain.weekFor(ch.dateStr),group=ch.groupId||action.groupId;after.schedules[week]||={};after.schedules[week][group]||={};after.schedules[week][group][skey(ch.personId,ch.dateStr)]=ch[valueKey]||[];}
-  try{window.ScheduleDomain.validateTransition(data,after);return true;}catch(error){toast(error.message);return false;}
-}
-async function undo(confirmedPast=false) {
+// Check the whole operation before touching the live table or either stack.
+// Rebuild the plan after confirmation: a colleague can edit while it is open.
+function replayHistory(isUndo, confirmedPast) {
   if (editing) commitEdit();
-  if (undoStack.length === 0) { toast('没有可撤销的操作'); return; }
-  if(!validateHistoryTransition(undoStack.at(-1),'oldVal'))return;
-  if(!confirmedPast){const pending=undoStack[undoStack.length-1],after=JSON.parse(JSON.stringify(data));for(const ch of pending.changes){const week=window.ScheduleDomain.weekFor(ch.dateStr),group=ch.groupId||pending.groupId;after.schedules[week]||={};after.schedules[week][group]||={};after.schedules[week][group][skey(ch.personId,ch.dateStr)]=ch.oldVal||[];}const removed=window.ScheduleDomain.pastRemovals(data,after);if(removed.length){showPastDeletionConfirmation(removed,()=>{if(undoStack.at(-1)===pending)undo(true);else toast('撤销记录已变化，请重新操作');});return;}}
-  if (!requireScheduleWeekEdit(undoStack[undoStack.length - 1].week)) return;
-  if (undoActionWritesIntoTimeOff(undoStack[undoStack.length - 1], 'oldVal')) {
-    toast('请假格不能恢复排班，请先右键取消请假');
-    return;
+  const source = isUndo ? undoStack : redoStack;
+  const action = source.at(-1);
+  const label = isUndo ? '撤销' : '重做';
+  if (!action) { toast('没有可' + label + '的操作'); return; }
+  if (action.actorId !== currentUser?.id) { toast('不能' + label + '其他账号的操作'); return; }
+  if (!requireScheduleWeekEdit(action.week)) return;
+  const domain = window.ScheduleDomain;
+  const after = JSON.parse(JSON.stringify(data));
+  const plan = [];
+  for (const ch of action.changes) {
+    const group = ch.groupId || action.groupId;
+    const week = domain.weekFor(ch.dateStr);
+    const current = getEntries(group, ch.personId, ch.dateStr);
+    const next = mergeOrderChanges(isUndo ? ch.newVal : ch.oldVal, isUndo ? ch.oldVal : ch.newVal, current);
+    if (!next) { toast('目标排班已被修改、转交或删除，不能' + label); return; }
+    if (next.length && getTimeOff(ch.personId, ch.dateStr, week)) {
+      toast('请假格不能恢复排班，请先右键取消请假');
+      return;
+    }
+    after.schedules[week] ||= {};
+    after.schedules[week][group] ||= {};
+    after.schedules[week][group][skey(ch.personId, ch.dateStr)] = next;
+    plan.push({ group, personId: ch.personId, dateStr: ch.dateStr, next });
   }
-  const action = undoStack.pop();
-  redoStack.push(action);
-
-  // 切到对应组和周
-  const needRerender = (action.groupId !== activeGroupId || action.week !== wsKey());
+  try { domain.validateTransition(data, after); }
+  catch (error) { toast(error.message); return; }
+  if (!confirmedPast) {
+    const removed = domain.pastRemovals(data, after);
+    if (removed.length) {
+      showPastDeletionConfirmation(removed, () => {
+        if (source.at(-1) !== action) toast(label + '记录已变化，请重新操作');
+        else if (isUndo) undo(true);
+        else redo(true);
+      });
+      return;
+    }
+  }
+  for (const ch of plan) setEntries(ch.group, ch.personId, ch.dateStr, ch.next);
+  source.pop();
+  (isUndo ? redoStack : undoStack).push(action);
+  const needRerender = action.groupId !== activeGroupId || action.week !== wsKey();
   if (action.week !== wsKey()) {
     currentWeek = new Date(action.week + 'T00:00:00');
     updateWeekUI();
   }
-  if (action.groupId !== activeGroupId) {
-    activeGroupId = action.groupId;
+  activeGroupId = action.groupId;
+  if (action.move) {
+    // An inverse move is a new operation, not a deletion and replay of the
+    // earlier actor's audit record. Queue it together with the changed cells.
+    const move = action.move;
+    logChanges(action.changes, scheduleOperationId(), {
+      ...move, via: isUndo ? '撤销' : '重做', originalOpId: action.opId,
+      fromPerson: isUndo ? move.toPerson : move.fromPerson,
+      fromDate: isUndo ? move.toDate : move.fromDate,
+      toPerson: isUndo ? move.fromPerson : move.toPerson,
+      toDate: isUndo ? move.fromDate : move.toDate,
+    });
   }
-
-  action.changes.forEach(ch => {
-    if (ch.groupId) {
-      setGroupCell(ch.groupId, ch.personId, ch.dateStr, ch.oldVal);
-    } else {
-      setCellValue(ch.personId, ch.dateStr, ch.oldVal);
-    }
-  });
   saveData();
   clearSelection();
   updateUndoHint();
   if (needRerender) renderAll(); else if (activeGroupId === '__overview__') renderOverview(); else renderEditTable();
+  return action;
+}
 
-  // 净态对账：撤销即移除对应的历史记录，使历史永远等于屏幕最终态
-  if (action.opId) {
+async function undo(confirmedPast=false) {
+  const action = replayHistory(true, confirmedPast);
+  if (!action) return;
+
+  // Non-move edits retain the existing net-history behavior.
+  if (!action.move && action.opId) {
     try {
       const r = await fetch(`${API_BASE}/api/history/remove`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ opIds: [action.opId] })
+        body: JSON.stringify({ actor: currentUser && { id: currentUser.id, name: currentUser.name }, opIds: [action.opId] })
       });
       const j = await r.json();
       action.removedEntries = (j && j.removed) || [];
@@ -406,38 +488,8 @@ async function undo(confirmedPast=false) {
 }
 
 async function redo(confirmedPast=false) {
-  if (editing) commitEdit();
-  if (redoStack.length === 0) { toast('没有可重做的操作'); return; }
-  if(!validateHistoryTransition(redoStack.at(-1),'newVal'))return;
-  if(!confirmedPast){const pending=redoStack.at(-1),after=JSON.parse(JSON.stringify(data));for(const ch of pending.changes){const week=window.ScheduleDomain.weekFor(ch.dateStr),group=ch.groupId||pending.groupId;after.schedules[week]||={};after.schedules[week][group]||={};after.schedules[week][group][skey(ch.personId,ch.dateStr)]=ch.newVal||[];}const removed=window.ScheduleDomain.pastRemovals(data,after);if(removed.length){showPastDeletionConfirmation(removed,()=>{if(redoStack.at(-1)===pending)redo(true);else toast('重做记录已变化，请重新操作');});return;}}
-  if (!requireScheduleWeekEdit(redoStack[redoStack.length - 1].week)) return;
-  if (undoActionWritesIntoTimeOff(redoStack[redoStack.length - 1], 'newVal')) {
-    toast('请假格不能恢复排班，请先右键取消请假');
-    return;
-  }
-  const action = redoStack.pop();
-  undoStack.push(action);
-
-  const needRerender = (action.groupId !== activeGroupId || action.week !== wsKey());
-  if (action.week !== wsKey()) {
-    currentWeek = new Date(action.week + 'T00:00:00');
-    updateWeekUI();
-  }
-  if (action.groupId !== activeGroupId) {
-    activeGroupId = action.groupId;
-  }
-
-  action.changes.forEach(ch => {
-    if (ch.groupId) {
-      setGroupCell(ch.groupId, ch.personId, ch.dateStr, ch.newVal);
-    } else {
-      setCellValue(ch.personId, ch.dateStr, ch.newVal);
-    }
-  });
-  saveData();
-  clearSelection();
-  updateUndoHint();
-  if (needRerender) renderAll(); else if (activeGroupId === '__overview__') renderOverview(); else renderEditTable();
+  const action = replayHistory(false, confirmedPast);
+  if (!action) return;
 
   // 净态对账：重做即把被撤销的记录加回（保留原 id/opId/ts）
   if (action.removedEntries && action.removedEntries.length) {
@@ -543,16 +595,62 @@ async function searchDingTalkContacts(query) {
   return Array.isArray(payload.people) ? payload.people : [];
 }
 
+// A catalog save can update the order while the outer editor stays open.
+// Accept only catalog fields reflected in that editor, not a colleague's
+// simultaneous changes to contact, dates, effort, item membership, etc.
+function matchesEditorCatalogUpdate(original, updated, draft) {
+  if (!updated) return false;
+  const expected = { ...original, note: updated.note, updatedAt: updated.updatedAt };
+  expected.items = original.items.map((item, index) => {
+    const remote = updated.items[index];
+    if (!item.videoId || remote?.id !== item.id || remote.videoId !== item.videoId) return item;
+    const local = draft.items.find(row => row.id === item.id && row.videoId === item.videoId);
+    if (!local) return item;
+    const copy = { ...item };
+    for (const field of ['videoName', 'ruleId', 'productType', 'difficulty', 'expectedTime',
+      'grade', 'score', 'manualScore', 'referenceLocked', 'referenceOnly']) {
+      if (remote[field] !== item[field] && remote[field] === local[field]) copy[field] = remote[field];
+    }
+    return copy;
+  });
+  return JSON.stringify(expected) === JSON.stringify(updated);
+}
+
 function openStructuredEntryEditor({ personId, dateStr, groupId, idx, overview = false }) {
   if (!window.ScheduleStructuredEditor) return false;
   const entries = getEntries(groupId, personId, dateStr);
   const original = idx >= 0 ? entries[idx] : null;
+  if (idx >= 0 && !original) { toast('排班已更新，请重新选择'); return true; }
   const rollout=window.ScheduleRolloutPolicy;
   if(rollout?.active()&&!rollout.isNew(dateStr)&&!isStructuredEntry(original))return false;
   if (idx >= 0 && original && !isStructuredEntry(original)&&!rollout?.active()) return false;
   const person = weekPeople().find(item => item.id === personId);
   const group = weekGroups().find(item => item.id === groupId);
   const domain=window.ScheduleDomain;
+  const editorActorId = currentUser?.id;
+  let catalogResult;
+  function planSave(savedEntry) {
+    if (editorActorId !== currentUser?.id || (typeof ensureScheduleIdentity === 'function' && !ensureScheduleIdentity(true))) {
+      throw Error('当前姓名已变更，请重新打开排班单');
+    }
+    const current = getEntries(groupId, personId, dateStr);
+    const next = current.slice();
+    if (idx < 0) next.push(savedEntry);
+    else {
+      let snapshot = entries;
+      if (catalogResult !== undefined) {
+        if (!matchesEditorCatalogUpdate(original, catalogResult, savedEntry)) {
+          throw Error('视频信息已保存，但原排班也有更新，请重新打开核对后再保存');
+        }
+        snapshot = entries.slice();
+        snapshot[idx] = catalogResult;
+      }
+      const index = unchangedBlockIndex(current, snapshot, idx);
+      if (index < 0) throw Error('原排班已被修改、转交或删除，请重新打开核对后再保存');
+      next[index] = savedEntry;
+    }
+    return { current, next };
+  }
   const usage=domain?.workload(data,personId,original?.orderId,window.ScheduleScoreRules)||{occupied:{},unknown:{}};
   if (typeof presenceStartEditing === 'function') {
     presenceStartEditing({ mode: overview ? 'overview' : 'group', personId, dateStr, groupId, taskIndex: idx });
@@ -570,13 +668,12 @@ function openStructuredEntryEditor({ personId, dateStr, groupId, idx, overview =
     existingScheduleDays:domain?[...domain.tasks(data).values()].filter(t=>t.personId===personId&&t.entry.orderId!==original?.orderId).flatMap(t=>domain.dates(t.start,t.end)):[],
     unknownWorkload: usage.unknown,
     validateSave(savedEntry) {
+      const { next } = planSave(savedEntry);
       if(!domain)return;
       const proposed=JSON.parse(JSON.stringify(data));
       const week=wsKey();
       proposed.schedules[week] ||= {};
       proposed.schedules[week][groupId] ||= {};
-      const next=getEntries(groupId,personId,dateStr).slice();
-      if(idx>=0&&idx<next.length)next[idx]=savedEntry;else next.push(savedEntry);
       proposed.schedules[week][groupId][skey(personId,dateStr)]=next;
       domain.validateTransition(data,proposed);
     },
@@ -585,18 +682,23 @@ function openStructuredEntryEditor({ personId, dateStr, groupId, idx, overview =
     directorySource: 'dingtalk',
     searchContacts: searchDingTalkContacts,
     async onVoided(){await loadData();undoStack=[];redoStack=[];renderAll();toast('初稿单已作废，视频可重新下初稿');},
-    async onVideoUpdated(){await loadData();undoStack=[];redoStack=[];renderAll();toast('视频信息已保存；飞书已有积分保留，请人工复核新基础分');},
+    async onVideoUpdated(updatedState) {
+      // Keep the original snapshot until we can compare the actual draft.
+      const updated = original?.orderId && domain.tasks(updatedState).get(original.orderId);
+      catalogResult = updated && updated.personId === personId && updated.group === groupId && updated.date === dateStr
+        ? normalizeOneEntry(updated.entry) : null;
+      await loadData();undoStack=[];redoStack=[];renderAll();toast('视频信息已保存；飞书已有积分保留，请人工复核新基础分');
+    },
     onCancel() {
       if (typeof presenceStopEditing === 'function') presenceStopEditing();
     },
     onSave(savedEntry) {
-      const current = getEntries(groupId, personId, dateStr);
-      const next = current.slice();
-      if (idx >= 0 && idx < next.length) next[idx] = savedEntry;
-      else next.push(savedEntry);
+      let plan;
+      try { plan = planSave(savedEntry); }
+      catch (error) { toast(error.message); return; }
+      const { current, next } = plan;
       setEntries(groupId, personId, dateStr, next);
-      pushUndo([{ personId, dateStr, groupId, oldVal: current, newVal: next }]);
-      saveData();
+      if (pushUndo([{ personId, dateStr, groupId, oldVal: current, newVal: next }])) saveData();
       if (typeof presenceStopEditing === 'function') presenceStopEditing();
       renderAll();
     },
@@ -1041,9 +1143,11 @@ function reviewStructuredCopies(changes) {
 
 async function pasteToSelection() {
   if (!requireScheduleWeekEdit()) return;
+  const selectedActor = () => typeof currentUser === 'undefined' ? null : currentUser?.id;
+  const actorId = selectedActor();
   const isOv = activeGroupId === '__overview__';
   const clip = await readClipboardGrid();
-  if (!clip) return;
+  if (!clip || actorId !== selectedActor() || !requireScheduleWeekEdit()) return;
 
   let cells = isOv ? getOverviewSelectedCells() : getSelectedCells();
 
@@ -1433,6 +1537,24 @@ let dragStarted = false;
 const DRAG_THRESHOLD = 5;
 const GRAB_EDGE = 6;          // 边缘多少像素内不算中心区
 
+// A mouseup can be delivered to another tab, a context menu, or an iframe.
+// Never carry a drag across that interruption into the next pointer gesture.
+function cancelScheduleDrag() {
+  if (ovDrag) cleanupOvDrag();
+  if (cellDrag) cleanupDrag();
+  mouseDownCell = null;
+}
+window.addEventListener?.('blur', cancelScheduleDrag);
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelScheduleDrag(); });
+document.addEventListener('pointercancel', cancelScheduleDrag, true);
+document.addEventListener('contextmenu', cancelScheduleDrag, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') cancelScheduleDrag(); }, true);
+
+function validScheduleDrag(drag) {
+  return drag.actorId === currentUser?.id && drag.sourceEl.isConnected !== false
+    && !document.hidden && drag.week === wsKey() && drag.view === activeGroupId;
+}
+
 // 判断鼠标是否在单元格中心区域（非边缘）
 function isInGrabZone(cellEl, e) {
   const rect = cellEl.getBoundingClientRect();
@@ -1508,15 +1630,19 @@ function syncDraggingCell(cellEl) {
 
 // 全局 mousemove：检测抓手区域 + 拖拽/选区
 document.addEventListener('mousemove', function(e) {
+  const drag = ovDrag || cellDrag;
+  if (drag && (e.buttons !== 1 || !validScheduleDrag(drag))) {
+    cancelScheduleDrag();
+    return;
+  }
   // 总览拖拽
   if (ovDrag) {
-    if (!ovDrag._startX) { ovDrag._startX = e.clientX; ovDrag._startY = e.clientY; return; }
     const dx = e.clientX - ovDrag._startX;
     const dy = e.clientY - ovDrag._startY;
 
     if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
 
-    if (!ovDragStarted && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
+    if (!ovDragStarted && (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD)) {
       ovDragStarted = true;
       ovDrag.sourceEl.style.opacity = '0.3';
       ovDrag.sourceEl.style.border = '2px dashed var(--primary)';
@@ -1544,12 +1670,6 @@ document.addEventListener('mousemove', function(e) {
 
   // === 拖拽移动进行中 ===
   if (cellDrag && mouseDownCell) {
-    if (!cellDrag._startX) {
-      cellDrag._startX = e.clientX;
-      cellDrag._startY = e.clientY;
-      return;
-    }
-
     const dx = e.clientX - cellDrag._startX;
     const dy = e.clientY - cellDrag._startY;
 
@@ -1614,6 +1734,8 @@ document.addEventListener('mousemove', function(e) {
 });
 
 document.addEventListener('mousedown', function(e) {
+  if (ovDrag || cellDrag) cancelScheduleDrag();
+  if (e.button !== 0) return;
   if (e.target.closest('.modal-overlay, [role="dialog"]')) return;
   if (fillDragging) return;
   if (e.target.closest('#fillHandle') || e.target.closest('.fill-handle')) return;
@@ -1657,7 +1779,10 @@ document.addEventListener('mousedown', function(e) {
     if (blk && blk.dataset.gid && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       ovDrag = {
         groupId: blk.dataset.gid, personId: pid, dateStr: blk.dataset.date,
+        grabbedDate: date, _startX: e.clientX, _startY: e.clientY,
+        actorId: currentUser?.id, week: wsKey(), view: activeGroupId,
         note: blk.dataset.note || '', idx: parseInt(blk.dataset.idx) || 0,
+        snapshot: getEntries(blk.dataset.gid, pid, blk.dataset.date),
         sourceEl: blk, r, c
       };
     }
@@ -1695,6 +1820,9 @@ document.addEventListener('mousedown', function(e) {
     const note = (entries[idx] && entries[idx].note) || (entries[0] && entries[0].note) || '';
     cellDrag = {
       personId, dateStr, r, c, gid: activeGroupId, idx, note,
+      _startX: e.clientX, _startY: e.clientY,
+      actorId: currentUser?.id, week: wsKey(), view: activeGroupId,
+      snapshot: entries,
       sourceEl: cellEl,
     };
     cellEl.style.cursor = 'grabbing';
@@ -1703,19 +1831,27 @@ document.addEventListener('mousedown', function(e) {
 
 document.addEventListener('mouseup', function(e) {
   if (fillDragging) { endFillDrag(); return; }
-  
+  const drag = ovDrag || cellDrag;
+  if (drag && (e.button !== 0 || !validScheduleDrag(drag))) {
+    cancelScheduleDrag();
+    return;
+  }
 
   // 总览拖拽移动释放：直接单块移动，不再弹窗
   if (ovDrag && ovDragStarted) {
-    const targetEl = window.ScheduleSpans.cellAt(document.getElementById('overviewTable'),e.clientX,e.clientY);
+    const targetEl = e.target.closest?.('#overviewTable .ov-cell') &&
+      window.ScheduleSpans.cellAt(document.getElementById('overviewTable'),e.clientX,e.clientY);
     if (targetEl) {
       const targetCell = targetEl.closest('#overviewTable [data-pid]');
-      const srcCell = ovDrag.sourceEl.closest('[data-pid]');
-      if (targetCell && targetCell !== srcCell) {
+      if (targetCell) {
         const tPid = targetCell.dataset.pid;
-        const tDate = targetCell.dataset.date;
-        if (tPid && tDate) {
-          moveBlock(ovDrag.groupId, ovDrag.personId, ovDrag.dateStr, ovDrag.idx, tPid, tDate);
+        const dropDate = targetCell.dataset.date;
+        if (tPid && dropDate && (tPid !== ovDrag.personId || dropDate !== ovDrag.grabbedDate)) {
+          // The pointer may be over Thursday on a Tuesday–Thursday block.
+          // Apply the pointer's displacement to the start, not its absolute date.
+          const offset = (Date.parse(dropDate) - Date.parse(ovDrag.grabbedDate)) / 86400000;
+          const tDate = window.ScheduleDomain.addDays(ovDrag.dateStr, offset);
+          moveBlock(ovDrag.groupId, ovDrag.personId, ovDrag.dateStr, ovDrag.idx, tPid, tDate, ovDrag.snapshot);
         }
       }
     }
@@ -1753,20 +1889,7 @@ document.addEventListener('mouseup', function(e) {
         renderEditTable();
         return;
       }
-      const srcEntries = getEntries(cellDrag.gid, cellDrag.personId, cellDrag.dateStr);
-      const moved = srcEntries[cellDrag.idx] || { note: cellDrag.note };
-      const tgtEntries = getEntries(cellDrag.gid, tPid, tDate);
-
-      const changes = [];
-      const newTgt = tgtEntries.concat([moved]);
-      setEntries(cellDrag.gid, tPid, tDate, newTgt);
-      changes.push({ personId: tPid, dateStr: tDate, groupId: cellDrag.gid, oldVal: tgtEntries, newVal: newTgt });
-      const newSrc = srcEntries.filter((_, i) => i !== cellDrag.idx);
-      setEntries(cellDrag.gid, cellDrag.personId, cellDrag.dateStr, newSrc);
-      changes.push({ personId: cellDrag.personId, dateStr: cellDrag.dateStr, groupId: cellDrag.gid, oldVal: srcEntries, newVal: newSrc });
-
-      pushUndo(changes, { type:'move', groupId: cellDrag.gid, content: entryPlainText(moved), fromPerson: cellDrag.personId, fromDate: cellDrag.dateStr, toPerson: tPid, toDate: tDate });
-      saveData();
+      moveBlock(cellDrag.gid, cellDrag.personId, cellDrag.dateStr, cellDrag.idx, tPid, tDate, cellDrag.snapshot);
       selectedAfterDrop = {
         r: parseInt(targetEl.dataset.r), c: parseInt(targetEl.dataset.c),
         personId: tPid, dateStr: tDate,
@@ -1939,7 +2062,7 @@ function startEditDOM(cellEl, personId, dateStr, idx) {
   if (openStructuredEntryEditor({ personId, dateStr, groupId: activeGroupId, idx, overview: false })) return;
   if (editing) commitEdit();
 
-  editing = { personId, dateStr, idx, el: cellEl };
+  editing = { personId, dateStr, idx, el: cellEl, snapshot: getCellEntries(personId, dateStr) };
   if (typeof presenceStartEditing === 'function') {
     presenceStartEditing({ mode: 'group', personId, dateStr, groupId: activeGroupId, taskIndex: idx });
   }
@@ -1994,6 +2117,11 @@ function commitEdit() {
   const newVal = ta ? ta.value.trim() : '';
 
   const entries = getCellEntries(personId, dateStr);
+  if (!ta || (idx >= 0 && unchangedBlockIndex(entries, editing.snapshot, idx) < 0)) {
+    cancelEdit();
+    toast('原排班已更新，请重新打开核对');
+    return;
+  }
   const oldVal = (idx >= 0 && entries[idx]) ? entries[idx].note : '';
 
   let next;
@@ -2052,6 +2180,7 @@ function moveActiveCell(dr, dc) {
 // ========================= 键盘快捷键 =========================
 document.addEventListener('keydown', function(e) {
   // Form controls and dialogs own their keyboard events, including IME composition.
+  if (document.getElementById('identityModal') || document.getElementById('identityChanged')) return;
   if (e.isComposing || e.keyCode === 229 || e.target.closest('input, textarea, select, [contenteditable], .modal-overlay, [role="dialog"]')) return;
   // 编辑模式下大部分快捷键交给input处理
   if (editing) return;
@@ -2340,19 +2469,32 @@ function renderOverview() {
   html += '</tbody>';
   document.getElementById('overviewTable').innerHTML = html;
   window.ScheduleSpans.render(document.getElementById('overviewTable'),{state:data,week:ws,resize:resizeScheduleTask});
-  if(selectedScheduleBlock){const s=selectedScheduleBlock,block=[...document.querySelectorAll('#overviewTable .ov-block')].find(el=>el.dataset.gid===s.group&&el.dataset.pid===s.personId&&el.dataset.date===s.date&&Number(el.dataset.idx)===s.index);if(block&&JSON.stringify(getEntries(s.group,s.personId,s.date))===s.snapshot)block.classList.add('task-selected');else s.invalidated=true;}
+  if (selectedScheduleBlock && !selectedScheduleBlock.invalidated) {
+    const s = selectedScheduleBlock;
+    const entries = getEntries(s.group, s.personId, s.date);
+    const index = unchangedBlockIndex(entries, JSON.parse(s.snapshot), s.index);
+    const block = index >= 0 && [...document.querySelectorAll('#overviewTable .ov-block')].find(el =>
+      el.dataset.gid === s.group && el.dataset.pid === s.personId && el.dataset.date === s.date && Number(el.dataset.idx) === index);
+    if (block) {
+      s.index = index;
+      s.snapshot = JSON.stringify(entries);
+      block.classList.add('task-selected');
+    } else s.invalidated = true;
+  }
 }
 
 function resizeScheduleTask(task,side,value){
   if(!requireScheduleWeekEdit())return;
   try {
     const domain=window.ScheduleDomain,current=getEntries(task.group,task.personId,task.date),next=JSON.parse(JSON.stringify(current));
-    const entry=next[task.index];if(!entry||entry.orderId!==task.entry.orderId)throw Error('排班已更新，请刷新后重试');
+    const index=unchangedBlockIndex(current,[normalizeOneEntry(task.entry)],0);
+    if(index<0)throw Error('排班已更新，请刷新后重试');
+    const entry=next[index];
     entry[side==='start'?'startDate':'endDate']=value;
     domain.range(entry,task.date);
     const proposed=JSON.parse(JSON.stringify(data)),oldWeek=domain.weekFor(task.date),newWeek=domain.weekFor(entry.startDate);
     const oldKey=skey(task.personId,task.date),newKey=skey(task.personId,entry.startDate);
-    const oldRemaining=current.filter((_,index)=>index!==task.index),destination=entry.startDate===task.date?next:getEntries(task.group,task.personId,entry.startDate).concat([entry]);
+    const oldRemaining=current.filter((_,i)=>i!==index),destination=entry.startDate===task.date?next:getEntries(task.group,task.personId,entry.startDate).concat([entry]);
     if(entry.startDate!==task.date){proposed.schedules[oldWeek][task.group][oldKey]=oldRemaining;proposed.schedules[newWeek]||={};proposed.schedules[newWeek][task.group]||={};}
     proposed.schedules[newWeek][task.group][newKey]=destination;
     domain.validateTransition(data,proposed);
@@ -2389,7 +2531,7 @@ function ovEntryEdit(cellEl, personId, dateStr, groupId, idx) {
     editorHost.dataset.date = dateStr;
     cellEl.appendChild(editorHost);
   }
-  editing = { mode:'overview', personId, dateStr, groupId, idx, isNew, el:editorHost, oldVal };
+  const session = editing = { mode:'overview', personId, dateStr, groupId, idx, isNew, el:editorHost, oldVal };
   if (typeof presenceClearCell === 'function') presenceClearCell();
   editorHost.classList.add('editing');
   editorHost.innerHTML = `<textarea style="width:100%;min-height:56px;border:none;background:transparent;text-align:center;font-size:13px;font-weight:500;font-family:inherit;outline:none;color:var(--text);resize:none;overflow:hidden;word-break:break-word;white-space:pre-wrap;" placeholder="输入新的排班"></textarea>`;
@@ -2401,7 +2543,7 @@ function ovEntryEdit(cellEl, personId, dateStr, groupId, idx) {
   ta.addEventListener('input', () => autoResizeTextarea(ta));
 
   function commit() {
-    if (!editing) return;
+    if (editing !== session) return;
     const cur = editing;
     if (getTimeOff(cur.personId, cur.dateStr)) {
       editing = null;
@@ -2412,6 +2554,13 @@ function ovEntryEdit(cellEl, personId, dateStr, groupId, idx) {
     }
     const newVal = ta.value.trim();
     const curEntries = getEntries(cur.groupId, cur.personId, cur.dateStr);
+    if (!cur.isNew && unchangedBlockIndex(curEntries, entries, cur.idx) < 0) {
+      editing = null;
+      presenceStopEditing();
+      requestAnimationFrame(() => renderOverview());
+      toast('原排班已更新，请重新打开核对');
+      return;
+    }
     let next;
     if (cur.isNew) {
       if (!newVal) { editing = null; presenceStopEditing(); requestAnimationFrame(() => renderOverview()); return; }
@@ -2469,15 +2618,24 @@ function cleanupOvDrag() {
 // ========================= 总览单块拖动 =========================
 // 拖动一个小组块到别处：源位置移除该块，目标位置叠加该块（空/非空都直接加，不再弹窗、无交换/加入概念）
 // 即使目标已存在同一小组的块，也作为「另一个独立块」追加，不会覆盖。
-function moveBlock(groupId, srcPid, srcDate, srcIdx, tPid, tDate) {
-  if (!requireScheduleWeekEdit()) return;
-  if (getTimeOff(srcPid, srcDate)) { toast('原单元格已请假，排班仍安全保留'); return; }
-  if (getTimeOff(tPid, tDate)) { toast('目标人员当天已请假，不能移入排班'); return; }
+function moveBlock(groupId, srcPid, srcDate, srcIdx, tPid, tDate, snapshot) {
+  const srcWeek = window.ScheduleDomain.weekFor(srcDate), targetWeek = window.ScheduleDomain.weekFor(tDate);
+  if (!requireScheduleWeekEdit(srcWeek) || !requireScheduleWeekEdit(targetWeek)) return;
+  if (getTimeOff(srcPid, srcDate, srcWeek)) { toast('原单元格已请假，排班仍安全保留'); return; }
+  if (getTimeOff(tPid, tDate, targetWeek)) { toast('目标人员当天已请假，不能移入排班'); return; }
   if (srcPid === tPid && srcDate === tDate) return; // 同一格不处理
   const srcEntries = getEntries(groupId, srcPid, srcDate);
-  if (srcIdx < 0 || srcIdx >= srcEntries.length) return;
-  const moved = srcEntries[srcIdx];
+  if (snapshot) srcIdx = unchangedBlockIndex(srcEntries, snapshot, srcIdx);
+  if (srcIdx < 0 || srcIdx >= srcEntries.length) { toast('原排班已更新，请重新拖动'); return; }
+  let moved = srcEntries[srcIdx];
   if (!moved || !moved.note) return;
+  if (isStructuredEntry(moved) && moved.schemaVersion === 2) {
+    const target = (data.weekPeople?.[targetWeek] ?? buildPeopleFromTemplate())
+      .find(person => person.id === tPid);
+    if (!target) { toast('接手老师已不在本周名单，请重新选择'); return; }
+    const external = target._cat === 'external' || (data.externalPeople || []).some(person => person.id === tPid);
+    moved = { ...moved, external };
+  }
   const tgtEntries = getEntries(groupId, tPid, tDate);
 
   const changes = [];
@@ -2490,8 +2648,7 @@ function moveBlock(groupId, srcPid, srcDate, srcIdx, tPid, tDate) {
   setEntries(groupId, srcPid, srcDate, newSrc);
   changes.push({ personId: srcPid, dateStr: srcDate, groupId, oldVal: srcEntries, newVal: newSrc });
 
-  pushUndo(changes, { type:'move', groupId, content: (moved && moved.note) || '', fromPerson: srcPid, fromDate: srcDate, toPerson: tPid, toDate: tDate });
-  saveData();
+  if (pushUndo(changes, { type:'move', via:'拖动', groupId, content: (moved && moved.note) || '', fromPerson: srcPid, fromDate: srcDate, toPerson: tPid, toDate: tDate })) saveData();
 }
 
 // 总览空白格：先选小组再录入，保证归属正确（避免默认落到第一个组）

@@ -17,7 +17,7 @@ const {validateManagementTransition}=require('./lib/management-policy');
 const {
   shanghaiParts,
   buildDailyVacancyPayload,
-  releaseCandidatesFromHistory,
+  releaseCandidatesFromTransition,
   releaseNotificationFromCandidate,
   isCellVacant,
   GroupNotificationDispatcher,
@@ -82,6 +82,14 @@ const dingtalkAuth = new DingTalkAuth({
   resolveUser: id => store.getUserById(id),
   directoryCall: (route, body) => dingtalkDirectory.call(route, body),
 });
+// OAuth replaces the submitted actor/name. Keep only the original attribution
+// for comparison so re-login cannot silently re-sign a pending offline edit.
+if (dingtalkAuth.enabled) app.post(['/api/state/patch', '/api/history/append', '/api/history/remove'], (req, res, next) => {
+  const rows = req.body?.historyEntries ?? (Array.isArray(req.body) ? req.body : [req.body]);
+  req.submittedActor = req.body?.actor;
+  req.submittedNames = Array.isArray(rows) ? rows.map(row => row?.user) : [];
+  next();
+});
 dingtalkAuth.mount(app);
 app.use((req, res, next) => {
   if (req.path === '/' || req.path.endsWith('.html')) {
@@ -105,7 +113,8 @@ app.get('/js/project-catalog.js', (req, res, next) => {
 app.get('/api/feishu-sync/status', (req, res) => res.json({ ok: true, ...(feishuLocalSync ? feishuLocalSync.status() : { mode: 'disabled' }) }));
 app.get('/api/projects', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ ok: true, projects: feishuLocalSync ? feishuLocalSync.projects() : null,matches:feishuLocalSync?.projectMatches?.()||{} });
+  res.json({ ok: true, projects: feishuLocalSync ? feishuLocalSync.projects() : null,
+    matches: feishuLocalSync?.projectMatches?.() || {}, projectRefresh: feishuLocalSync?.projectRefresh?.status() });
 });
 app.post('/api/projects/match',async(req,res)=>{try{if(!await authorizedAccount(req.body.actor))return res.status(403).json({ok:false,error:'请先选择姓名'});if(!feishuLocalSync)return res.status(503).json({ok:false,error:'项目同步未启用'});const matches=feishuLocalSync.matchProject(req.body.sourceName,req.body.projectId);feishuLocalSync.observe(await store.getState());res.json({ok:true,matches});}catch(error){res.status(400).json({ok:false,error:error.message});}});
 let lastFeishuRetry=0;
@@ -133,9 +142,11 @@ app.post('/api/structured-orders/:id/void-initial',async(req,res,next)=>{
     if(!task||task.entry.schemaVersion!==2||task.entry.taskType!=='剪辑')return res.status(400).json({ok:false,error:'只能作废新格式初稿剪辑单'});
     const target=['schedules',task.week,task.group,task.personId+'_'+task.date],before=readPath(state,target),remaining=before.value.filter(entry=>entry.orderId!==task.entry.orderId);
     const mutationId='void-initial-'+crypto.randomUUID();
-    const historyEntries=normalizeHistoryEntries([{id:mutationId,opId:mutationId,ts:nowIso(),user:actor.name,week:task.week,person:task.personName,personId:task.personId,date:task.date,groupId:task.group,action:'delete',content:'管理员作废初稿：'+task.entry.note,voidedInitial:task.entry}]);
-    const result=await store.applyPatch({mutationId,changes:[{path:target,before,after:remaining.length?{exists:true,value:remaining}:{exists:false}}],historyEntries});
+    const historyEntries=normalizeHistoryEntries([{id:mutationId,opId:mutationId,ts:nowIso(),user:actor.name,actorId:actor.id,week:task.week,person:task.personName,personId:task.personId,date:task.date,groupId:task.group,action:'delete',content:'管理员作废初稿：'+task.entry.note,voidedInitial:task.entry}]);
+    const result=await store.applyPatch({mutationId,changes:[{path:target,before,after:remaining.length?{exists:true,value:remaining}:{exists:false}}],historyEntries,
+      releaseCandidates: releaseWatchFor(actor.name)});
     if(result.conflicts.length)return res.status(409).json({ok:false,error:'排班已更新，请刷新后重试'});
+    if (result.groupNotificationWake) groupNotificationDispatcher.wake(DINGTALK_GROUP_RELEASE_DELAY_MS);
     for(const asset of Object.values(feishuLocalSync.state.videos))if(asset.initialOrderId===task.entry.orderId){delete asset.initialOrderId;delete asset.initialItemId;delete asset.initialGrade;delete asset.initialPoints;delete asset.ruleId;delete asset.productType;}
     feishuLocalSync.persist();feishuLocalSync.observe(result.state);
     return res.json({ok:true,state:result.state});
@@ -163,7 +174,7 @@ app.post('/api/videos/:id/manage',async(req,res)=>{
       const mutationId='video-info-'+crypto.randomUUID();
       const description=v=>`${v.name}；制作内容：${require('./public/js/score-rules').find(r=>r.id===v.ruleId)?.content||'未选择'}；基础分：${v.score??'—'}`;
       const change=plan.video.metadataEdit;
-      const historyEntries=normalizeHistoryEntries((plan.edits.length?plan.edits:[{}]).map((task,index)=>({id:mutationId+'-'+index,opId:mutationId,ts:nowIso(),user:actor.name,week:task.week||'',groupId:task.group||'',personId:task.personId||'',person:task.personName||'',date:task.date||'',action:'modify',content:'编辑视频信息：《'+plan.video.name+'》；原因：'+(change.reason||'更正信息'),detail:{old:description(change.before),new:description(change.after)},videoId:plan.video.id,videoMetadataEdit:change})));
+      const historyEntries=normalizeHistoryEntries((plan.edits.length?plan.edits:[{}]).map((task,index)=>({id:mutationId+'-'+index,opId:mutationId,ts:nowIso(),user:actor.name,actorId:actor.id,week:task.week||'',groupId:task.group||'',personId:task.personId||'',person:task.personName||'',date:task.date||'',action:'modify',content:'编辑视频信息：《'+plan.video.name+'》；原因：'+(change.reason||'更正信息'),detail:{old:description(change.before),new:description(change.after)},videoId:plan.video.id,videoMetadataEdit:change})));
       const result=await store.applyPatch({mutationId,videoEdit,changes:paths.map(target=>({path:target,before:readPath(state,target),after:readPath(plan.state,target)})),historyEntries});
       if(result.conflicts.length)return res.status(409).json({ok:false,error:'排班或视频已被更新，请重新打开后修改'});
       if(feishuLocalSync){feishuLocalSync.observe(result.state);const key='asset:'+plan.video.id;feishuLocalSync.state.jobs[key]={kind:'asset',videoId:plan.video.id,due:Date.now()+60000,attempts:0};feishuLocalSync.persist();feishuLocalSync.schedule();}
@@ -513,9 +524,44 @@ function validateScheduleState(before,after){
   catch(error){error.scheduleValidation=true;throw error;}
 }
 
+// Volatile, bounded history for other tabs. Never query Postgres to fill a gap:
+// a restart, full replacement or missed revision falls back to the normal GET.
+class ScheduleDeltas {
+  constructor() {
+    this.entries = new Map();
+    this.bytes = 0;
+  }
+
+  append(revision, applied) {
+    const delta = applied.filter(change => EDITABLE_ROOTS.has(change.path[0]));
+    const bytes = Buffer.byteLength(JSON.stringify(delta));
+    this.entries.set(revision, {delta, bytes});
+    this.bytes += bytes;
+    while (this.entries.size > 128 || this.bytes > 1024 * 1024) {
+      const [oldest, row] = this.entries.entries().next().value;
+      this.bytes -= row.bytes;
+      this.entries.delete(oldest);
+    }
+  }
+
+  since(from, meta) {
+    if (!Number.isSafeInteger(from) || from < 0 || from >= meta._revision ||
+        meta._revision - from > this.entries.size) return null;
+    const delta = [];
+    let bytes = 0;
+    for (let rev = from + 1; rev <= meta._revision; rev++) {
+      const row = this.entries.get(rev);
+      if (!row || (bytes += row.bytes) > 96 * 1024) return null;
+      for (const change of row.delta) delta.push(change);
+    }
+    return { from, delta, _revision: meta._revision, _updated: new Date(meta._updated).getTime() };
+  }
+}
+
 function applyChanges(currentData, changes, videoEdit) {
   const nextData = cloneJson(currentData);
   const conflicts = [];
+  const applied = [];
   for (const change of changes) {
     const current = readPath(nextData, change.path);
     if (snapshotsEqual(current, change.after)) continue;
@@ -528,13 +574,15 @@ function applyChanges(currentData, changes, videoEdit) {
       continue;
     }
     writePath(nextData, change.path, change.after);
+    applied.push({path: change.path, after: change.after});
   }
   if (!conflicts.length){const approvedBefore=videoEdit?PrimaryVideos.planVideoEdit(currentData,videoEdit.id,videoEdit).state:currentData;validateScheduleState(approvedBefore, nextData);if(nextData.videoCatalog)nextData.videoCatalog=PrimaryVideos.reconcileCatalog(nextData.videoCatalog,nextData);}
-  return { nextData, conflicts };
+  return { nextData, conflicts, applied };
 }
 
 class FileStore {
   constructor(seed) {
+    this.deltas = new ScheduleDeltas();
     this.document = editableState(seed);
     this.users = cloneJson(seed.users || {});
     this.history = cloneJson(seed.history || []);
@@ -589,6 +637,8 @@ class FileStore {
         return { duplicate: false, state: await this.getState(), conflicts: result.conflicts, groupNotificationWake: false };
       }
       authorizeTransition?.(this.document,result.nextData);
+      const watches = typeof releaseCandidates === 'function'
+        ? releaseCandidates(this.document, result.nextData) : releaseCandidates;
       this.document = result.nextData;
       this.history.push(...historyEntries);
       if (this.history.length > MAX_HISTORY) this.history = this.history.slice(-MAX_HISTORY);
@@ -597,9 +647,10 @@ class FileStore {
       this.updatedAt = nowIso();
       this.mutations.set(mutationId, this.revision);
       await this.enqueueNotificationBatches(notificationBatches);
-      const groupNotificationWake = await this.reconcileReleaseWatches(releaseCandidates, this.document, mutationId);
+      const groupNotificationWake = await this.reconcileReleaseWatches(watches, this.document, mutationId);
       if (this.mutations.size > 5000) this.mutations.delete(this.mutations.keys().next().value);
       await this.persist();
+      this.deltas.append(this.revision, result.applied);
       return { duplicate: false, state: await this.getState(), conflicts: [], groupNotificationWake };
     });
   }
@@ -702,10 +753,11 @@ class FileStore {
     });
   }
 
-  async removeHistory(opIds) {
+  async removeHistory(opIds, actor) {
     return this.withLock(async () => {
       const wanted = new Set(opIds);
       const removed = this.history.filter(item => item.opId && wanted.has(item.opId));
+      if (removed.some(item => item.user !== actor.name || (item.actorId != null && item.actorId !== actor.id))) throw historyMismatch();
       this.history = this.history.filter(item => !(item.opId && wanted.has(item.opId)));
       if (removed.length) this.historyVersion = historyVersionOf(this.history);
       await this.persist();
@@ -895,6 +947,7 @@ class PostgresStore {
     this.seed = seed;
     this.meta = null;
     this.stateCache = null;
+    this.deltas = new ScheduleDeltas();
     this.usersById = new Map();
     this.usersByName = new Map();
     this.persistedLastSeenByName = new Map();
@@ -1052,7 +1105,8 @@ class PostgresStore {
       await insertHistoryEntries(client, historyEntries);
       await this.enqueueNotificationBatches(notificationBatches, client);
       const groupNotificationWake = await this.reconcileReleaseWatches(
-        releaseCandidates, result.nextData, mutationId, client,
+        typeof releaseCandidates === 'function' ? releaseCandidates(currentState, result.nextData) : releaseCandidates,
+        result.nextData, mutationId, client,
       );
       if (historyEntries.length) {
         await client.query(
@@ -1075,6 +1129,7 @@ class PostgresStore {
 
       const state = makeStateResponse(result.nextData, revision, updated.rows[0].updated_at);
       this.setStateCache(state);
+      this.deltas.append(revision, result.applied);
       this.mergeHistoryCache(historyEntries);
       return {
         duplicate: false,
@@ -1221,16 +1276,28 @@ class PostgresStore {
     }
   }
 
-  async removeHistory(opIds) {
-    return this.withWriteLock(() => this.removeHistoryLocked(opIds));
+  async removeHistory(opIds, actor) {
+    return this.withWriteLock(() => this.removeHistoryLocked(opIds, actor));
   }
 
-  async removeHistoryLocked(opIds) {
+  async removeHistoryLocked(opIds, actor) {
     if (!opIds.length) return [];
+    // Check the entire undo batch and remove it atomically. Older records
+    // have a user name but no actorId. No extra Neon round trip is needed.
     const result = await this.pool.query(
-      'DELETE FROM history_entries WHERE op_id = ANY($1::text[]) RETURNING data',
-      [opIds],
+      `WITH target AS (
+         SELECT id, data FROM history_entries WHERE op_id = ANY($1::text[]) FOR UPDATE
+       ), denied AS (
+         SELECT 1 FROM target WHERE data->>'user' IS DISTINCT FROM $2
+           OR COALESCE(data->>'actorId', $3) <> $3 LIMIT 1
+       ), removed AS (
+         DELETE FROM history_entries WHERE id IN (SELECT id FROM target)
+           AND NOT EXISTS (SELECT 1 FROM denied) RETURNING data
+       )
+       SELECT data, false AS denied FROM removed UNION ALL SELECT NULL, true FROM denied`,
+      [opIds, actor.name, actor.id],
     );
+    if (result.rows[0]?.denied) throw historyMismatch();
     const removed = result.rows.map(row => row.data);
     if (removed.length) {
       const removedIds = new Set(removed.map(entry => entry.id));
@@ -1604,6 +1671,11 @@ const groupNotificationDispatcher = new GroupNotificationDispatcher({
   appUrl: process.env.PUBLIC_APP_URL,
   currentWeek: currentWeekKeyForShanghai,
 });
+function releaseWatchFor(actorName) {
+  return groupNotificationDispatcher.enabled
+    ? (before, after) => releaseCandidatesFromTransition(before, after, actorName)
+    : [];
+}
 const dailyVacancyScheduler = new DailyVacancyScheduler({
   store,
   dispatcher: groupNotificationDispatcher,
@@ -1622,6 +1694,30 @@ async function authorizedAccount(actor) {
   if (!id || !name) return null;
   const user = await store.getUserById(id);
   return user && user.name === name ? user : null;
+}
+
+function historyMismatch() {
+  return Object.assign(new Error('历史记录与当前账号不一致，请切回原账号后重试'), { status: 403 });
+}
+
+async function historyActor(req) {
+  const actor = await authorizedAccount(req.body?.actor);
+  const claimed = req.submittedActor;
+  if (!actor || (claimed && (claimed.id !== actor.id || claimed.name !== actor.name)) ||
+      req.submittedNames?.some(name => name != null && name !== actor.name)) throw historyMismatch();
+  return actor;
+}
+
+function signedHistory(raw, actor) {
+  const entries = normalizeHistoryEntries(raw);
+  for (const item of entries) {
+    if ((item.user != null && item.user !== actor.name) ||
+        (item.actorId != null && item.actorId !== actor.id)) throw historyMismatch();
+    delete item.actor;
+    item.user = actor.name;
+    item.actorId = actor.id;
+  }
+  return entries;
 }
 
 async function permissionAdminAccount(actor) {
@@ -1662,6 +1758,11 @@ app.get('/api/ping', async (req, res, next) => {
 
 app.get('/api/state', async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store');
+    if (typeof req.query.since === 'string' && /^\d+$/.test(req.query.since)) {
+      const changes = store.deltas.since(Number(req.query.since), await store.getMeta());
+      if (changes) return res.json(changes);
+    }
     res.json(await store.getState());
   } catch (error) {
     next(error);
@@ -1675,12 +1776,10 @@ app.post('/api/state/patch', async (req, res, next) => {
       return res.status(400).json({ ok: false, error: 'invalid mutationId' });
     }
     const changes = normalizeChanges(req.body.changes || []);
-    const historyEntries = normalizeHistoryEntries(req.body.historyEntries || []);
+    const actor = (req.body.actor || req.body.historyEntries?.length) ? await historyActor(req) : null;
+    const historyEntries = signedHistory(req.body.historyEntries || [], actor);
     const futureScheduleWeeks = futureScheduleWeeksFromChanges(changes);
-    let actor = null;
-    if(changes.some(c=>['internalPeople','externalPeople','weekPeople','personRadarFields','personRadarScores'].includes(c.path[0])))actor=await authorizedAccount(req.body.actor);
     if (futureScheduleWeeks.length) {
-      actor = await authorizedAccount(req.body && req.body.actor);
       if (!actor || !actor.isPermissionAdmin) {
         return res.status(403).json({
           ok: false,
@@ -1694,7 +1793,6 @@ app.post('/api/state/patch', async (req, res, next) => {
     const radarFieldChange = changes.some(change => change.path[0] === 'personRadarFields');
     const radarScoreChange = changes.some(change => change.path[0] === 'personRadarScores');
     if (radarFieldChange || radarScoreChange) {
-      actor = actor || await authorizedAccount(req.body && req.body.actor);
       const deniedRoots = [];
       if (!actor || (radarFieldChange && !actor.permissions.canManageRadarFields)) {
         if (radarFieldChange) deniedRoots.push('personRadarFields');
@@ -1715,9 +1813,6 @@ app.post('/api/state/patch', async (req, res, next) => {
     if (!changes.length && !historyEntries.length) {
       return res.json({ ok: true, state: await store.getState(), duplicate: false });
     }
-    if (notificationDispatcher.enabled && historyEntries.length) {
-      actor = actor || await authorizedAccount(req.body && req.body.actor);
-    }
     const notificationBatches = notificationDispatcher.enabled
       ? extractNotificationBatches({
         mutationId,
@@ -1727,8 +1822,8 @@ app.post('/api/state/patch', async (req, res, next) => {
         targetWeek: currentWeekKeyForShanghai(),
       })
       : [];
-    const releaseCandidates = groupNotificationDispatcher.enabled
-      ? releaseCandidatesFromHistory(historyEntries, currentWeekKeyForShanghai())
+    const releaseCandidates = changes.some(change => ['schedules', 'timeOff'].includes(change.path[0]))
+      ? releaseWatchFor(actor?.name)
       : [];
     const result = await store.applyPatch({
       authorizeTransition:(before,after)=>validateManagementTransition(before,after,actor),
@@ -1810,6 +1905,32 @@ app.post('/api/user/select', async(req,res,next)=>{
     const user=await store.identify(person.name);
     res.set('Cache-Control','no-store');res.json({ok:true,user:{...user,directoryPerson:person}});
   }catch(_){res.status(503).json({ok:false,error:'部门通讯录暂不可用，请稍后重试'});}
+});
+
+// Only on an explicit admin request. No scheduled scans, background writes,
+// or client-selected table IDs. Never return a partial ledger as a clean one.
+let auditRunning = false;
+app.post('/api/admin/performance-audit', async (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  let actor;
+  try { actor = await permissionAdminAccount(req.body?.actor); }
+  catch (error) { return next(error); }
+  if (!actor) return res.status(403).json({ok:false,error:'仅管理员可核对制作老师的绩效'});
+  if (auditRunning) return res.status(429).json({ok:false,error:'正在核对，请稍后再试'});
+  auditRunning = true;
+  try {
+    const {auditPerformance} = require('./lib/performance-audit');
+    const report = await auditPerformance({
+      snapshot: await store.getState(), sync: feishuLocalSync, month: req.body.month,
+    });
+    const changed = (await store.getMeta())._revision !== report.revision;
+    const pendingSync = Object.keys(feishuLocalSync?.state?.jobs || {}).length > 0;
+    res.json({ok:true, ...report, changed, pendingSync});
+  } catch (error) {
+    const status = [400,503].includes(error.status) ? error.status : 502;
+    res.status(status).json({ok:false,error: status === 400 ? '请选择有效的核对月份' :
+      status === 503 ? '排班或飞书读取服务未就绪，请稍后再试' : '未能完整读取飞书明细，请稍后重新核对'});
+  } finally { auditRunning = false; }
 });
 
 app.get('/api/admin/users', async (req, res, next) => {
@@ -1960,7 +2081,8 @@ app.post('/api/internal/group-notifications/daily', async (req, res, next) => {
 
 app.post('/api/history/append', async (req, res, next) => {
   try {
-    const entries = normalizeHistoryEntries(Array.isArray(req.body) ? req.body : [req.body]);
+    const actor = await historyActor(req);
+    const entries = signedHistory(req.body.historyEntries ?? (Array.isArray(req.body) ? req.body : [req.body]), actor);
     res.json({ ok: true, count: await store.appendHistory(entries) });
   } catch (error) {
     next(error);
@@ -1988,10 +2110,11 @@ app.get('/api/history', async (req, res, next) => {
 
 app.post('/api/history/remove', async (req, res, next) => {
   try {
+    const actor = await historyActor(req);
     const opIds = Array.isArray(req.body && req.body.opIds)
       ? req.body.opIds.map(value => String(value)).filter(Boolean).slice(0, 1000)
       : [];
-    res.json({ ok: true, removed: await store.removeHistory(opIds) });
+    res.json({ ok: true, removed: await store.removeHistory(opIds, actor) });
   } catch (error) {
     next(error);
   }
@@ -2043,8 +2166,8 @@ app.use((error, req, res, next) => {
   if (error instanceof ScheduleGroupConflict) {
     return res.status(409).json({ ok: false, error: 'schedule_group_conflict' });
   }
-  console.error('[request]', error);
   if(error.status===403)return res.status(403).json({ok:false,error:error.message});
+  console.error('[request]', error);
   if(error.scheduleValidation)return res.status(400).json({ok:false,error:error.message});
   return res.status(500).json({ ok: false, error: 'internal error' });
 });
@@ -2059,7 +2182,9 @@ async function start() {
     feishuLocalSync.observe(await store.getState());
     await feishuLocalSync.durable();
     feishuLocalSync.onProjectsRefreshed=async()=>feishuLocalSync.observe(await store.getState());
-    if(!feishuLocalSync.state.projects.length||Date.now()-feishuLocalSync.state.projectUpdated>6*3600000)await feishuLocalSync.refreshProjects();
+    // Warm stale projects in the background only after the primary DB and
+    // durable synchronization queue have loaded successfully.
+    feishuLocalSync.projects();
     feishuLocalSync.schedule();
   }
   if (process.env.FEISHU_LOCAL_SYNC === 'true' || process.env.FEISHU_LOCAL_OFFLINE === 'true') {

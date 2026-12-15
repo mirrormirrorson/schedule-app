@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/css/user-support.css">
 <link rel="stylesheet" href="/css/onboarding-tour.css">
 <link rel="stylesheet" href="/css/rollout.css">
+<link rel="stylesheet" href="/css/performance-audit.css">
 </head>
 <body>
 
@@ -117,9 +118,32 @@
       <button class="mtab" id="permissionManageTab" style="display:none" onclick="switchManageTab('permissions')">🔐 权限</button>
       <button class="mtab" id="dingtalkManageTab" style="display:none" onclick="switchManageTab('dingtalk')">🔔 钉钉通知</button>
       <button class="mtab" id="feedbackManageTab" style="display:none" onclick="switchManageTab('feedback')">问题反馈</button>
+      <button class="mtab" id="auditManageTab" style="display:none" onclick="switchManageTab('audit')">绩效核对</button>
     </div>
     <p style="font-size:11px;color:var(--text2);margin-bottom:12px;" id="manageHint">常用人员模板，新周初始化用；不影响已有各周。</p>
 
+    <section class="manage-panel" id="panelAudit" style="display:none" aria-label="制作老师的绩效核对">
+      <form class="audit-toolbar" id="auditForm">
+        <label for="auditMonth">绩效归属月</label>
+        <input id="auditMonth" type="month" required>
+        <button type="submit" class="btn btn-p" id="auditRun">一键核对</button>
+        <small id="auditTime"></small>
+      </form>
+      <p id="auditStatus" role="status"></p>
+      <div id="auditResults" hidden>
+        <div class="audit-toolbar">
+          <label for="auditKind">核对项</label>
+          <select id="auditKind"></select>
+          <input type="search" id="auditSearch" aria-label="筛选老师或视频" placeholder="搜索老师或视频">
+        </div>
+        <div class="audit-scroll">
+          <table aria-label="逐条核对结果">
+            <thead><tr><th>执行人 / 排期</th><th>任务</th><th>基础分</th><th>飞书分</th><th>核对说明</th></tr></thead>
+            <tbody id="auditRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
     <!-- Tab: 人员 -->
     <div class="manage-panel" id="panelPeople">
       <div class="modal-section">
@@ -224,6 +248,7 @@
 <script src="/js/structured-schedule.js?v=card-lines-20261123" defer></script>
 <script src="/js/schedule-core.js" defer></script>
 <script src="/js/management.js" defer></script>
+<script src="/js/performance-audit.js" defer></script>
 <script src="/js/view-export.js" defer></script>
 <script src="/js/identity-history.js" defer></script>
 <script src="/js/permissions.js" defer></script>
