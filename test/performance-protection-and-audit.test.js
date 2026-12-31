@@ -134,6 +134,113 @@ test('同老师刚取消的剪辑记录不当作修改单复用：修改不继�
   assert.equal(Object.hasOwn(remote.get('r2'), '积分'), false);
 });
 
+function enableRevisionPoints(t, cutoff = '2026-12-17') {
+  const previous = process.env.POINT_SCALE_START;
+  process.env.POINT_SCALE_START = cutoff;
+  t.after(() => {
+    if (previous === undefined) delete process.env.POINT_SCALE_START;
+    else process.env.POINT_SCALE_START = previous;
+  });
+}
+function revision(hours) {
+  const entry = order('修改', 'revision', '2026-12-17', 99);
+  entry.items[0].expectedHours = hours;
+  return source(entry);
+}
+test('修改单仅在明确切换日后按每小时 2 分生成绩效；已映射旧单不批量回填', t => {
+  enableRevisionPoints(t, '2026-12-18');
+  const sync = memorySync();
+  t.after(() => sync.close());
+  sync.observe(revision(2));
+  const [key] = Object.keys(sync.state.jobs);
+  assert.equal(sync.state.jobs[key].entry.points, null);
+  sync.state.jobs = {};
+  sync.state.mappings[key] = {record:'old'};
+  process.env.POINT_SCALE_START = '2026-12-17';
+  sync.observe(revision(2));
+  assert.deepEqual(sync.state.jobs, {});
+  for (const [hours, expected] of [[.1,.2],[.5,1],[1,2],[2,4],[0,null]]) {
+    const row = summarizeEfficiency(revision(hours))[key];
+    assert.equal(row.points, expected);
+    assert.equal(performanceFields(key,row,[])['积分'], expected ?? undefined);
+  }
+  process.env.POINT_SCALE_START = '2026-02-30';
+  assert.equal(summarizeEfficiency(revision(2))[key].points, null);
+});
+
+for (const adapter of ['API','CLI']) test(adapter + '：工时变动只更新上次自动写入且仍未被人工改动的修改分', async t => {
+  enableRevisionPoints(t);
+  const sync = memorySync();
+  t.after(() => sync.close());
+  sync.state.videos = revision(1).videoCatalog;
+  const remote = {}, writes = [];
+  let reads = 0;
+  const write = fields => { writes.push(fields); Object.assign(remote,fields); };
+  if (adapter === 'API') {
+    const api = fakeApi();
+    api.find = async () => undefined;
+    api.call = async (table, path, options = {}) => {
+      if (table === TABLES.videos) return {record:{record_id:'video'}};
+      if (!options.method) { reads++; return {record:{fields:{...remote}}}; }
+      write(options.body.fields);
+      return {record:{record_id:'record'}};
+    };
+    sync.write = api.write.bind(api);
+  } else {
+    sync.call = async (command, table, args) => {
+      if (command === '+record-list') return {record_id_list:[]};
+      if (table === TABLES.videos) return {record:{id:'video'}};
+      if (command === '+record-get') { reads++; return {data:[[remote['积分']]]}; }
+      assert.equal(command,'+record-upsert');
+      write(JSON.parse(args.at(-1)));
+      return {record:{id:'record'}};
+    };
+  }
+  const deliver = async hours => {
+    const [entry] = Object.values(summarizeEfficiency(revision(hours)));
+    await sync.deliver(entry.key,{entry});
+    return sync.state.mappings[entry.key];
+  };
+  await deliver(.5);
+  assert.equal(remote['积分'],1);
+  await deliver(.5);
+  assert.equal(Object.hasOwn(writes.at(-1),'积分'),false);
+  assert.equal(reads,0);
+  const mapping = await deliver(2);
+  assert.equal(remote['积分'],4);
+  assert.equal(reads,1);
+  const confirmed = structuredClone(mapping.autoRevision);
+  for (const manual of [0,'0',4.5,null,'']) {
+    remote['积分'] = manual;
+    mapping.autoRevision = confirmed;
+    await deliver(3);
+    assert.equal(remote['积分'],manual);
+    assert.equal(mapping.autoRevision,undefined);
+    assert.equal(Object.hasOwn(writes.at(-1),'积分'),false);
+  }
+  remote['积分'] = 4;
+  await deliver(5);
+  assert.equal(remote['积分'],4,'同分但没有自动写入凭证不能覆盖');
+});
+
+test('修改单丢失映射找回同一业务 ID 时不接管他人的分值；远端缺失才自动重建', async t => {
+  enableRevisionPoints(t);
+  const api = fakeApi();
+  const [row] = Object.values(summarizeEfficiency(revision(2)));
+  for (const recovered of [true,false]) {
+    const request = {points:4,previous:{record:'lost',points:1}};
+    api.find = async () => recovered ? 'other' : undefined;
+    api.call = async (table,path,options) => {
+      if (path === 'records/lost') throw Object.assign(Error('missing'),{code:1254043});
+      assert.equal(options.method,recovered?'PUT':'POST');
+      assert.equal(options.body.fields['积分'],recovered?undefined:4);
+      return {record:{record_id:recovered?'other':'new'}};
+    };
+    await api.write(TABLES.performance,performanceFields(row.key,row,[]),'lost',{revision:request});
+    assert.equal(Boolean(request.written),!recovered);
+  }
+});
+
 function ledger(snapshot) {
   return Object.values(summarizeEfficiency(snapshot)).map((row, index) => {
     const fields = performanceFields(row.key, row, []);

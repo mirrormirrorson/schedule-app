@@ -2,20 +2,22 @@
 
  // Seven active grades. Original rule IDs remain read-only historical versions.
  const oldLow = rules.filter(rule => ['D','E'].includes(rule.grade));
- const remapText = text => text.replace(/\b[DE]\b/g, grade => grade==='D'?'E':'F');
+ // Apply the 15-point scale only to current SKUs; retired IDs remain unchanged.
+ const gradePoints = {F:2.5,E:5,D:7.5,C:10,B:15,A:20,S:30};
+ const remapText = text => text.replaceAll('B 档 9 分','B 档 15 分').replace(/\b[DE]\b/g, grade => grade==='D'?'E':'F');
  const current = rules.map(rule => ({...rule,
    id: ['D','E'].includes(rule.grade) ? rule.id+'-v2' : rule.id,
    grade: rule.grade==='D'?'E':rule.grade==='E'?'F':rule.grade,
    standard: remapText(rule.standard),
-   upgrade: remapText(rule.upgrade)
+   upgrade: rule.id==='rule-25' ? '加班请下修改单，按预计时间每小时 2 分计算。' : remapText(rule.upgrade)
  }));
  const additions = [
-  {id:'rule-26',productType:'剪辑',difficulty:'一级难度剪辑',content:'进阶混剪／营销号精剪',duration:'按实际制作范围',hours:'3-5小时',grade:'D',score:4.5,standard:'需重新组织多个段落、独立补充素材，并完成少量定制包装。超过常规混剪，但未达到6分档的精细制作量。',upgrade:'仅常规选素材、节奏、字幕和套版归E档3分；需整段结构优化、关键镜头精细合成或完整定制包装，达到C档制作量时选6分。不能只按片长或个人耗时升档。',links:[]},
-  {id:'rule-27',productType:'AE动效',difficulty:'二级难度动效',content:'多段二维／轻量定制MG',duration:'按实际制作范围',hours:'3-5小时',grade:'D',score:4.5,standard:'自行编排多个动作段落、调整元素和转场，不是直接套模板；不含复杂角色动画或整套原创包装。',upgrade:'少量既定元素和常规关键帧归E档3分；大量原创元素、多场景连续动画或复杂角色制作按现有更高档SKU核定。以实际工序和交付范围判断，不单看耗时。',links:[]},
-  {id:'rule-28',productType:'AI类',difficulty:'一级难度AI制作',content:'多镜头AI生成＋基础一致性＋剪辑',duration:'按实际制作范围',hours:'3-5小时',grade:'D',score:4.5,standard:'负责多个镜头生成、筛选及基础人物或风格一致性处理，再完成剪辑；不含复杂修复和深度合成。',upgrade:'少量镜头及轻量套版归E档3分；承担关键镜头修复、定制动效或明显增加的合成工序，达到C档制作量时选6分。AI生成次数本身不作为升档依据。',links:[]}
+  {id:'rule-26',productType:'剪辑',difficulty:'一级难度剪辑',content:'进阶混剪／营销号精剪',duration:'按实际制作范围',hours:'3-5小时',grade:'D',standard:'需重新组织多个段落、独立补充素材，并完成少量定制包装。超过常规混剪，但未达到10分档的精细制作量。',upgrade:'仅常规选素材、节奏、字幕和套版归E档5分；需整段结构优化、关键镜头精细合成或完整定制包装，达到C档制作量时选10分。不能只按片长或个人耗时升档。',links:[]},
+  {id:'rule-27',productType:'AE动效',difficulty:'二级难度动效',content:'多段二维／轻量定制MG',duration:'按实际制作范围',hours:'3-5小时',grade:'D',standard:'自行编排多个动作段落、调整元素和转场，不是直接套模板；不含复杂角色动画或整套原创包装。',upgrade:'少量既定元素和常规关键帧归E档5分；大量原创元素、多场景连续动画或复杂角色制作按现有更高档SKU核定。以实际工序和交付范围判断，不单看耗时。',links:[]},
+  {id:'rule-28',productType:'AI类',difficulty:'一级难度AI制作',content:'多镜头AI生成＋基础一致性＋剪辑',duration:'按实际制作范围',hours:'3-5小时',grade:'D',standard:'负责多个镜头生成、筛选及基础人物或风格一致性处理，再完成剪辑；不含复杂修复和深度合成。',upgrade:'少量镜头及轻量套版归E档5分；承担关键镜头修复、定制动效或明显增加的合成工序，达到C档制作量时选10分。AI生成次数本身不作为升档依据。',links:[]}
  ];
- for (const rule of current) if(rule.grade==='E') rule.upgrade='工作量介于常规制作和更高档完整定制之间时，可选择本产品D档4.5分SKU。'+rule.upgrade;
- const active = [...current,...additions].sort((a,b)=>['剪辑','AE动效','AI类','拍摄'].indexOf(a.productType)-['剪辑','AE动效','AI类','拍摄'].indexOf(b.productType)||a.score-b.score);
+ for (const rule of current) if(rule.grade==='E') rule.upgrade='工作量介于常规制作和更高档完整定制之间时，可选择本产品D档7.5分。'+rule.upgrade;
+ const active = [...current,...additions].map(rule=>({...rule,score:gradePoints[rule.grade]})).sort((a,b)=>['剪辑','AE动效','AI类','拍摄'].indexOf(a.productType)-['剪辑','AE动效','AI类','拍摄'].indexOf(b.productType)||a.score-b.score);
  rules.splice(0,rules.length,...active,...oldLow.map(rule=>({...rule,retired:true})));
 
  if(typeof module==='object'&&module.exports)module.exports=rules; root.ScheduleScoreRules=rules; })(typeof window!=='undefined'?window:globalThis);

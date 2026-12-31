@@ -93,12 +93,12 @@ test('latest catalogue has seven grade bands and scores differ within the same d
   const rules = structured.RULES;
   assert.deepEqual([...new Set(rules.filter(rule=>!rule.retired).map(rule => rule.grade))].sort(), ['A','B','C','D','E','F','S']);
   assert.equal(rules.find(rule => rule.id === 'rule-2').score, 1.5);
-  assert.equal(rules.find(rule => rule.id === 'rule-6').score, 6);
-  assert.equal(rules.find(rule => rule.id === 'rule-7').score, 9);
-  assert.equal(rules.find(rule => rule.id === 'rule-10').score, 12);
-  assert.equal(rules.find(rule => rule.id === 'rule-11').score, 18);
+  assert.equal(rules.find(rule => rule.id === 'rule-6').score, 10);
+  assert.equal(rules.find(rule => rule.id === 'rule-7').score, 15);
+  assert.equal(rules.find(rule => rule.id === 'rule-10').score, 20);
+  assert.equal(rules.find(rule => rule.id === 'rule-11').score, 30);
   const entry = structured.normalizeEntry({ items: [{ ruleId: 'rule-11', score: 1 }] });
-  assert.equal(entry.items[0].score, 18);
+  assert.equal(entry.items[0].score, 30);
   const external = structured.normalizeEntry({ external: true, items: [{ videoName: '外协', ruleId: 'rule-11' }] });
   assert.equal(Object.hasOwn(external.items[0], 'score'), false);
 });
@@ -123,7 +123,7 @@ test('only five newest department projects are pinned; others remain globally ne
  assert.match(source,/autocomplete="off">\$\{external/);
  assert.match(source,/shooting \? '' : `<label>产品类型/);
  const item=structured.normalizeEntry({items:[{ruleId:'rule-7',manualScore:true,score:100,grade:'S'}]}).items[0];
- assert.equal(item.manualScore,false);assert.equal(item.score,9);assert.equal(item.grade,'B');
+ assert.equal(item.manualScore,false);assert.equal(item.score,15);assert.equal(item.grade,'B');
 });
 
 test('shooting batch preserves several video identities while counting its rule once',()=>{
@@ -184,7 +184,7 @@ test('form keyboard and double clicks are isolated from spreadsheet shortcuts', 
 
 test('revision keeps identity and time but clears inherited rating; UI uses explicit two-row structure',()=>{
  const entry=structured.normalizeEntry({items:[{productionType:'修改',videoId:'v1',videoName:'同一视频',ruleId:'rule-11',score:18,expectedHours:.5,actualHours:1}]});
- assert.equal(entry.items[0].score,0);assert.equal(entry.items[0].videoId,'v1');assert.equal(entry.items[0].expectedHours,.5);assert.equal(entry.items[0].ruleId,'rule-11');assert.equal(entry.items[0].referenceOnly,true);
+ assert.equal(entry.items[0].score,1);assert.equal(entry.items[0].videoId,'v1');assert.equal(entry.items[0].expectedHours,.5);assert.equal(entry.items[0].ruleId,'rule-11');assert.equal(entry.items[0].referenceOnly,true);
  const source=readFileSync(join(__dirname,'..','public','js','structured-schedule.js'),'utf8');
  assert.match(source,/production-top-row/);assert.match(source,/production-video-names/);assert.match(source,/video-row-meta/);assert.match(source,/!item.productType \? ' disabled'/);
  const css=readFileSync(join(__dirname,'..','public','css','production-form.css'),'utf8');

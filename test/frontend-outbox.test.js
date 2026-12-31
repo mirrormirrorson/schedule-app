@@ -79,9 +79,11 @@ function identityPage(shared, tab, name, id, navigation = 'navigate') {
 
 test('a clean or dirty sibling tab cannot clear or replay another tab’s unconfirmed mutation; reload can', async () => {
   const session = new Map(), a = identityPage(null,session,'甲','a');
+  a.context.ScheduleRolloutConfig = {pointScaleStart:'2026-12-14'};
   await a.run("resumeIdentityOutbox(); data.schedules.w.g.p=[{orderId:'mine'}]; syncRequested=true; drainSyncQueue()");
   const key = a.run('outboxStorageKey()'), backup = a.values.get(key);
   assert.ok(backup);
+  assert.equal(JSON.parse(backup).retryBatch.pointScaleStart, '2026-12-14');
   const b = identityPage(a,new Map(session),'甲','a');
   b.run('resumeIdentityOutbox()');
   assert.notEqual(b.run('outboxStorageKey()'), key);
@@ -99,6 +101,18 @@ test('a clean or dirty sibling tab cannot clear or replay another tab’s unconf
   assert.equal(next.calls.length,0);
   next.run('resumeIdentityOutbox()');
   assert.deepEqual(next.calls, a.calls);
+});
+
+test('pre-upgrade tabs cannot replay an unconfirmed schedule move on the new point scale', async () => {
+  const session = new Map(), a = identityPage(null,session,'甲','a');
+  await a.run("resumeIdentityOutbox(); data.schedules.w.g.p=[{orderId:'mine'}]; syncRequested=true; drainSyncQueue()");
+  const key = a.run('outboxStorageKey()'), saved = a.values.get(key);
+  const b = identityPage(a,session,'甲','a','reload');
+  b.context.ScheduleRolloutConfig = {pointScaleStart:'2026-12-14'};
+  b.run('resumeIdentityOutbox()');
+  assert.equal(b.calls.length,0);
+  assert.equal(a.values.get(key+'_points_upgrade_'+JSON.parse(saved).savedAt),saved);
+  assert.equal(a.values.has(key),false);
 });
 
 test('a different identity cannot replay a prior actor’s draft or consume a late reply', async () => {

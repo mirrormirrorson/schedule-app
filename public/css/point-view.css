@@ -1,0 +1,74 @@
+/* The corner belongs to a calendar day, even when a task spans several days. */
+.schedule-table td:has(> .ov-cell > .point-meter) {position:relative}
+#overviewTable:has(.point-meter) {min-width:1032px}
+#overviewTable:has(.point-meter) tbody tr:not(.section-row):not(.add-row) > td:first-child {z-index:12}
+.schedule-table .point-meter {
+  position:absolute;top:4px;right:4px;z-index:7;pointer-events:none;
+  box-sizing:border-box;max-width:calc(100% - 8px);width:max-content;
+  display:flex;flex-flow:row-reverse wrap;align-items:center;gap:1px 5px;
+  padding:2px 5px 3px 7px;border-radius:0 6px 0 8px;
+  background:#08714f;color:#fff;white-space:nowrap;font-variant-numeric:tabular-nums;
+}
+.point-meter b {font:700 16px/1.1 Arial,sans-serif}
+.point-meter small {font-size:12px;font-weight:500}
+.point-meter span {font-size:12px;line-height:1.35;font-weight:600}
+.point-meter.full {color:white;background:#985310}
+.point-meter.over {color:white;background:#b41d43}
+.schedule-table .point-top-block {padding-top:calc(4px + var(--corner-height))}
+.schedule-table .structured-card-contact .point-total, .schedule-table .point-total {display:inline-block;white-space:nowrap;padding:1px 7px;margin-left:7px;border-radius:5px;background:#ffffffa8;font-size:12px;font-weight:750;color:#352632;cursor:pointer}
+#overviewTable .structured-card-contact, #overviewTable .structured-card-names {cursor:pointer}
+#overviewTable .structured-card-names:hover{text-decoration:underline;text-underline-offset:2px}
+.point-comp-list {display:flex;flex-direction:column;gap:3px;flex:none;align-self:stretch;min-width:0}
+.schedule-table .ov-cell:has(> .schedule-lane):has(> .point-comp-list) {position:relative}
+.ov-cell:has(> .schedule-lane) > .point-comp-list {position:absolute;inset:4px 4px auto;z-index:6}
+.ov-cell:has(> .schedule-lane) > .point-comp-list.below-task {top:auto;bottom:4px}
+.schedule-table td > :is(.cell-empty,.timeoff-cell):has(> .point-comp-list) {position:relative;inset:auto;justify-content:flex-start;padding:4px}
+.point-comp {box-sizing:border-box;width:100%;min-width:0;padding:2px 3px;overflow:hidden;text-overflow:ellipsis;
+  background:#fff3dc;color:#814600;font:600 12px/17px var(--font);white-space:nowrap;
+  text-align:center;border:1px solid #f3d39d;border-radius:6px;cursor:pointer}
+.point-comp:hover,.point-comp:focus-visible {background:#ffe8bf;border-color:#d29a4d}
+#overviewTable .point-total:hover {box-shadow:0 0 0 1px #903854}
+.point-detail {font-size:13px;text-align:left;line-height:1.8;overflow-wrap:anywhere;color:#62421f;background:#fff9f0;border:1px dashed #dcb578;padding:12px;margin:8px 0;border-radius:8px}
+.point-detail b {color:#824808;margin-right:6px}
+.point-detail .point-return {border-top:1px solid #c5dcd4;margin-top:7px;padding-top:7px}
+.point-detail .point-return, .point-detail .point-return b {color:#126455}
+#pastDeletionModal .support-dialog {width:min(500px,calc(100vw - 28px));color:#492335;text-align:center}
+#pastDeletionModal .support-dialog > header {padding:22px 20px 14px;border:0}
+#pastDeletionModal h3 {font-size:20px;line-height:1.45}
+#pastDeletionModal .support-body {padding-block:0;max-height:60vh;overflow:auto;font-size:14px;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#pastDeletionModal .point-impact {padding:14px 12px;background:#fff5e6;border-radius:12px;color:#824808;font-weight:600}
+#pastDeletionModal .point-impact strong {display:block;font-size:34px;line-height:1.25;white-space:nowrap;margin:3px 0 5px}
+#pastDeletionModal .point-impact.point-return {background:#edf8f3;color:#126455}
+#pastDeletionModal .point-impact+.point-impact {margin-top:8px}
+#pastDeletionModal .point-math {font-size:14px;font-weight:500;text-wrap:balance}
+#pastDeletionModal .point-release-line {padding:14px 0;color:#6b5360;text-wrap:balance}
+#pastDeletionModal .point-release-line b {display:block;color:#492335;margin-bottom:4px;font-size:15px}
+#pastDeletionModal .point-release-line+.point-release-line {border-top:1px solid #f3dce4}
+#pastDeletionModal p {font-size:13px;margin:0;color:#84425d;text-wrap:balance}
+#pastDeletionModal footer {flex-wrap:wrap;justify-content:center;gap:14px;padding:20px 14px 24px;border:0}
+#pastDeletionModal footer button {min-width:108px;min-height:38px}
+#pastDeletionModal button:focus-visible {outline:2px solid #ac365f;outline-offset:3px}
+.point-tabs {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.point-tabs button {background:#fff;color:#8f3459;border:1px solid #edc3d1;border-radius:8px;cursor:pointer;font:600 13px/1.4 var(--font);padding:8px 12px}
+.point-tabs button:last-child {margin-left:auto}
+.point-tabs [aria-pressed=true]{color:#fff;background:#ac365f;border-color:#ac365f}
+.point-tabs button:hover {box-shadow:0 0 0 3px #f7ccda77}
+.point-sheet {margin:auto;width:min(620px,92vw);max-height:86vh;box-sizing:border-box;background:white;border:0;border-radius:16px;box-shadow:0 20px 84px #380a2433;padding:0;color:#442636;text-align:left}
+.point-sheet::backdrop {background:#28162966;backdrop-filter:blur(3px)}
+.point-sheet > header {display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;background:#fff9fb;padding:14px 22px;border-bottom:1px solid #f5dce5}
+.point-sheet > header h3 {margin:0;font-size:18px}
+.point-sheet > header button {border:none;background:transparent;color:inherit;padding:0 7px;font-size:24px;cursor:pointer}
+.point-sheet section {padding:20px 24px}
+.point-sheet h4 {font-size:15px;margin:15px 0 4px;color:#9c2754}
+.point-sheet h4:first-child {margin:0 0 4px}
+.point-sheet p {font-size:14px;margin:6px 0 12px;line-height:1.75;color:#5f4c57}
+.point-tabs {margin-bottom:14px}
+.point-table-wrap {overflow:auto}
+.point-sheet table {border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.point-sheet th,.point-sheet td {text-align:right;padding:10px;border-bottom:1px solid #f2e3e8}
+.point-sheet th:first-child,.point-sheet td:first-child {text-align:left}
+.point-sheet td:last-child {font-weight:700;color:#8c2550}
+.point-sheet th {font-weight:500;background:#fff3f7}
+@media(max-width:800px){
+ .point-sheet section{padding:14px}
+}

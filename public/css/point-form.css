@@ -1,0 +1,93 @@
+/* Score preview uses the same summary in the order form and video correction dialog. */
+.point-preview {
+  color:#50495f;
+  font-size:13px;
+  font-variant-numeric:tabular-nums;
+}
+.point-preview .draft-total {
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:4px;
+}
+.point-preview .draft-total strong { color:#146549; font-size:20px; line-height:1.25; }
+.point-preview .point-day {
+  display:grid;
+  grid-template-columns:auto 1fr;
+  gap:2px 4px;
+  padding-top:9px;
+  margin-top:9px;
+  border-top:1px solid #e5e2eb;
+}
+.point-preview .point-day span { text-align:right; }
+.point-preview .point-day small {
+  grid-column:1/-1;
+  text-align:right;
+  font-weight:600;
+}
+#structuredScheduleModal .point-day small,
+.video-info-modal .point-day small { color:#146549; }
+#structuredScheduleModal .point-day.full small,
+.video-info-modal .point-day.full small { color:#946017; }
+#structuredScheduleModal .point-day.over small,
+.video-info-modal .point-day.over small { color:#b12952; }
+.video-info-modal .point-preview {
+  padding:12px 16px;
+  margin-bottom:12px;
+  background:#faf8fc;
+  border-radius:8px;
+}
+.video-info-modal .point-day { grid-template-columns:auto 1fr 1fr; }
+.video-info-modal .point-day small { grid-column:auto; }
+.video-info-modal .video-order-impact { margin:14px 0; font-size:13px; color:#423a52; }
+.video-order-impact > small { display:inline; margin-left:10px; }
+.video-order-impact ul { list-style:none; padding:0; margin:6px 0 0; max-height:142px; overflow:auto; }
+.video-order-impact li {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  padding:8px 3px;
+  border-top:1px solid #eeeaf3;
+  font-variant-numeric:tabular-nums;
+}
+.video-order-impact time { display:block; color:#655e70; font-size:12px; line-height:1.4; }
+.video-order-impact strong { color:#146549; text-align:right; }
+#structuredScheduleModal .video-info-edit {
+  border-radius:7px;
+  padding:6px 12px;
+  color:#a12250;
+  background:#fff0f4;
+}
+#structuredScheduleModal .video-info-edit:is(:hover,:focus-visible) { background:#ffdeea; }
+/* Keep the original video's details separate from the time-based revision charge. */
+#structuredScheduleModal .unified-task-items .production-top-row.auto-revision {
+  grid-template-columns:144px minmax(0,1fr) 134px 106px;
+}
+#structuredScheduleModal .revision-estimate { display:grid; gap:6px; }
+#structuredScheduleModal .revision-billing {
+  grid-column:1/-1;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:end;
+  gap:6px 12px;
+}
+#structuredScheduleModal .revision-billing .revision-estimate { width:min(172px,100%); }
+#structuredScheduleModal .revision-billing .video-points { min-width:94px; font-variant-numeric:tabular-nums; }
+#structuredScheduleModal .revision-rate {
+  display:flex;
+  align-items:center;
+  min-height:42px;
+  font-size:13px;
+  color:var(--sub);
+}
+@media(max-width:860px) {
+  #structuredScheduleModal .unified-task-items .production-top-row.auto-revision { grid-template-columns:minmax(0,1fr) minmax(0,2fr); }
+}
+@media(max-width:570px) {
+  #structuredScheduleModal .unified-task-items .production-top-row.auto-revision { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #structuredScheduleModal .revision-billing .revision-estimate { flex:0 1 172px; }
+  #structuredScheduleModal .revision-billing .video-points { min-width:78px; }
+  #structuredScheduleModal .revision-rate { width:100%; min-height:0; }
+}

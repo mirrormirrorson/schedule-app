@@ -1,4 +1,21 @@
-const test=require('node:test'),assert=require('node:assert/strict'),{lanes,fillBands}=require('../public/js/schedule-spans');
+const test=require('node:test'),assert=require('node:assert/strict'),{lanes,fillBands,fitReceipts}=require('../public/js/schedule-spans');
+test('a Monday release never adds a separate row below Wednesday and Thursday tasks',()=>{
+ const bands=layout([{start:2,end:2},{start:2,end:2},{start:3,end:4}]);
+ const result=fitReceipts(bands,2,66,20,[26,0,0,0,0,0,0],[86,66,60]);
+ assert.equal(result.growth,0);
+ assert.deepEqual(result.trim,[0,0,0]);
+});
+test('a tall leave day with several slips lets every adjacent card fill the extra height',()=>{
+ const bands=layout([{start:1,end:1},{start:3,end:4}]);
+ assert.deepEqual(fitReceipts(bands,1,60,23,Array(7).fill(0),[80,81],107),{growth:24,trim:[0,0]});
+});
+test('receipt space follows the bottom edge of a card, including its continuation dates',()=>{
+ const bands=layout([{start:0,end:0},{start:0,end:1},{start:3,end:3}]);
+ const result=fitReceipts(bands,2,60,20,[26,52,0,0,0,0,0],[80,60,60]);
+ assert.deepEqual(result,{growth:52,trim:[0,52,0]});
+ const single=layout([{start:0,end:0},{start:1,end:1}]);
+ assert.deepEqual(fitReceipts(single,1,80,20,[26,0,0,0,0,0,0],[55,100]),{growth:0,trim:[26,0]});
+});
 function layout(items){const rows=lanes(items);return fillBands(rows,Math.max(...rows.map(item=>item.lane))+1);}
 test('a single Thursday card fills the row alongside stacked Tuesday and a Tuesday-Wednesday span',()=>{
  const result=layout([{id:'modifyTue',start:1,end:1},{id:'edit',start:1,end:2},{id:'modifyThu',start:3,end:3}]);

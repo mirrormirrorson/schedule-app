@@ -10,6 +10,18 @@
   const duplicateMessage='该视频已在该排期中存在';
   let videoDialogState=null;
   function adjustRevisionHours(value,delta){return Math.max(0,Math.round(((Number(value)||0)+delta)*100)/100);}
+  const points = typeof module === 'object' && module.exports ? require('./schedule-points') : globalThis.SchedulePoints;
+  const currentScale = date => !date || (globalThis.SchedulePointView?.applies(date) ?? points?.applies?.(date) ?? true);
+  const editorUsesPoints = () => currentScale(editorState?.entry.startDate || editorState?.options.date);
+  function scoreForRule(rule, usePoints) {
+    return usePoints || rule.retired ? rule.score : rule.score * 3 / 5;
+  }
+  function revisionScore(hours) {
+    return points.itemPoints({productionType:'修改', expectedHours:hours});
+  }
+  function revisionLabel(item) {
+    return item.expectedHours > 0 ? item.score + ' 分' : '—';
+  }
   const PRODUCT_TYPES = ['剪辑', 'AE动效', 'AI类', '拍摄'];
   function selectableRules(productType,selectedId='') {
     return RULES.filter(rule=>rule.productType===productType&&(!rule.retired||rule.id===selectedId));
@@ -83,10 +95,18 @@
     return SCORE_MAP[difficulty] || SCORE_MAP['无难度'];
   }
 
-  function newItem(seed = {}) {
+  function newItem(seed = {}, usePoints = true, saved = false) {
     const rule = RULES.find(rule => rule.id === seed.ruleId);
     const difficulty = rule ? rule.difficulty : (seed.difficulty || '无难度');
     const automatic = rule || scoreForDifficulty(difficulty);
+    // A stored revision never inherits the draft SKU's score.
+    const revision = seed.productionType === '修改';
+    let score = rule ? scoreForRule(rule,usePoints) : Number.isFinite(Number(seed.score)) ? Number(seed.score) : automatic.score;
+    // Reading or moving an existing draft must not reprice it at a week boundary.
+    // Accept a snapshot only if it matches one of the two approved scales.
+    if (saved && seed.id && rule && seed.grade === rule.grade && !seed.manualScore &&
+        [rule.score,scoreForRule(rule,false)].includes(Number(seed.score))) score = Number(seed.score);
+    if (revision) score = usePoints ? revisionScore(seed.expectedHours) : saved ? Number(seed.score) || 0 : 0;
     return {
       id: cleanText(seed.id) || uid('vi'),
       ruleId: cleanText(seed.ruleId),
@@ -103,7 +123,7 @@
       productType: seed.productionType === '拍摄' ? '拍摄' : PRODUCT_TYPES.includes(seed.productType) ? seed.productType : '',
       difficulty,
       grade: rule ? rule.grade : cleanText(seed.grade) || automatic.grade,
-      score: rule ? rule.score : Number.isFinite(Number(seed.score)) ? Number(seed.score) : automatic.score,
+      score,
       manualScore: false,
       nameConfirmed: seed.nameConfirmed !== false, referenceLocked:Boolean(seed.referenceLocked),
     };
@@ -212,8 +232,8 @@
     return Boolean(entry && typeof entry === 'object' && entry.kind === KIND && Array.isArray(entry.items));
   }
 
-  function normalizeEntry(source = {}) {
-    const items = Array.isArray(source.items) && source.items.length ? source.items.map(newItem) : [newItem()];
+  function normalizeEntry(source = {}, usePoints = currentScale(source.startDate), saved = Boolean(source.orderId)) {
+    const items = Array.isArray(source.items) && source.items.length ? source.items.map(item=>newItem(item,usePoints,saved)) : [newItem()];
     for(const item of items) if(item.productionType==='拍摄') {item.videoName='';item.videoId='';item.shootingVideos=[];}
     const entry = {
       kind: KIND,
@@ -239,7 +259,7 @@
     if(matched){entry.projectId=matched.id;entry.projectSource='catalog';}
     entry.note = summary(entry);
     if (!fullForm(entry)) entry.items = entry.items.map(({ id, productionType, videoName, shootingVideos, shootingQuantity, ruleId, nameConfirmed }) => ({ id, productionType, videoName, shootingVideos, nameConfirmed }));
-    else entry.items = entry.items.map(item => item.productionType === '修改' ? { id: item.id, productionType: '修改', videoName: item.videoName, videoId: item.videoId, productType:item.productType,ruleId:item.ruleId,difficulty:item.difficulty,referenceOnly:true,referenceLocked:item.referenceLocked,expectedTime:item.expectedTime,expectedHours: item.expectedHours, actualHours: item.actualHours, remark: item.remark, evidence: item.evidence, score: 0, nameConfirmed: item.nameConfirmed } : item);
+    else entry.items = entry.items.map(item => item.productionType === '修改' ? { id: item.id, productionType: '修改', videoName: item.videoName, videoId: item.videoId, productType:item.productType,ruleId:item.ruleId,difficulty:item.difficulty,referenceOnly:true,referenceLocked:item.referenceLocked,expectedTime:item.expectedTime,expectedHours: item.expectedHours, actualHours: item.actualHours, remark: item.remark, evidence: item.evidence, score: item.score, nameConfirmed: item.nameConfirmed } : item);
     return entry;
   }
 
@@ -251,8 +271,8 @@
       copiedFromOrderId: original.orderId,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      items: original.items.map(item => ({ ...item, ruleId:item.productionType==='修改'?item.ruleId:currentRuleId(item.ruleId), id: uid('vi'), videoId:item.videoId, shootingVideos:item.shootingVideos?.map(video=>({...video})), evidence: [], actualHours: 0, nameConfirmed: false })),
-    });
+      items: original.items.map(item => ({ ...item, score:undefined, ruleId:item.productionType==='修改'?item.ruleId:currentRuleId(item.ruleId), id: uid('vi'), videoId:item.videoId, shootingVideos:item.shootingVideos?.map(video=>({...video})), evidence: [], actualHours: 0, nameConfirmed: false })),
+    }, true);
     copy.note = summary(copy);
     return copy;
   }
@@ -271,8 +291,9 @@
     return `<option value="" disabled hidden${selected ? ' selected' : ''}>${escapeHtml(text)}</option>`;
   }
 
-  function ruleOptionHtml(rule, selected) {
-    return `<option value="${escapeHtml(rule.id)}"${rule.id === selected ? ' selected' : ''}><span class="rule-option-content">${escapeHtml(rule.content)}</span><span class="rule-option-score">　${escapeHtml(rule.grade)} · ${escapeHtml(rule.score)} 分</span></option>`;
+  function ruleOptionHtml(rule, selected, usePoints = true, referenceOnly = false) {
+    const rating = referenceOnly ? '' : `<span class="rule-option-score">　${escapeHtml(rule.grade)} · ${escapeHtml(scoreForRule(rule,usePoints))} 分</span>`;
+    return `<option value="${escapeHtml(rule.id)}"${rule.id === selected ? ' selected' : ''}><span class="rule-option-content">${escapeHtml(rule.content)}</span>${rating}</option>`;
   }
 
   function compactCardHtml(entry) {
@@ -298,8 +319,25 @@
     const linked = !external && video.videoId;
     return `<div class="video-name-field">
       <div class="video-name-heading"><label for="work-video-${index}-${slot}">视频名称${suffix}</label>
-      ${linked?`<button type="button" class="video-info-edit" data-action="editVideoInfo" data-index="${index}">编辑视频信息</button>` : external?'':'<small>选已有视频，或输入后点「＋ 新增」</small>'}</div>
+      ${linked?`<button type="button" class="video-info-edit" data-action="editVideoInfo" title="修改名称、产品类型和制作内容" data-index="${index}">编辑视频信息</button>` : external?'':'<small>选已有视频，或输入后点「＋ 新增」</small>'}</div>
       <input id="work-video-${index}-${slot}" type="text" maxlength="120" placeholder="${external ? '填写视频名称' : '搜索已有视频，或输入新名称新增'}" value="${escapeHtml(video.videoName)}" data-action="videoName" data-index="${index}" data-slot="${slot}" autocomplete="off">${external ? '' : `<div class="video-name-results" data-video-results="${index}:${slot}"></div>`}</div>`;
+  }
+
+  function revisionEstimateHtml(item, index, automatic) {
+    const hoursId = 'revision-hours-' + index;
+    const estimate = `<div class="revision-estimate">
+      <label for="${hoursId}">预计修改时间（小时）</label>
+      <span class="revision-hours-stepper">
+        <button type="button" data-action="hoursLess" data-index="${index}" aria-label="预计时间减少0.5小时">−</button>
+        <input id="${hoursId}" type="number" min="0.1" step="any" data-action="expectedHours" data-index="${index}" value="${item.expectedHours || ''}" placeholder="如 0.5">
+        <button type="button" data-action="hoursMore" data-index="${index}" aria-label="预计时间增加0.5小时">＋</button>
+      </span></div>`;
+    if (!automatic) return estimate;
+    return `<div class="revision-billing">
+      ${estimate}
+      <label class="video-auto-field video-points">自动计分<output for="${hoursId}" data-revision-score aria-live="polite">${revisionLabel(item)}</output></label>
+      <small class="revision-rate">含加班 · 每小时 2 分，半小时 1 分</small>
+    </div>`;
   }
 
   function renderItem(item, index, canAdminOverride) {
@@ -307,18 +345,25 @@
     const external = !fullForm(editorState.entry), revision = item.productionType === '修改', shooting = item.productionType === '拍摄';
     const rule = RULES.find(rule => rule.id === item.ruleId);
     const grade = rule?.grade;
-    const score = rule?.score;
+    const usePoints = editorUsesPoints();
+    const score = rule && !revision ? item.score : null;
     const videoInput = shooting ? (editorState.entry.schemaVersion===2?'':`<label class="shooting-quantity">拍摄条数<div><button type="button" data-action="shootLess" data-index="${index}"${item.shootingQuantity === 1 ? ' disabled' : ''}>−</button><input type="number" min="1" step="1" value="${item.shootingQuantity}" data-action="shootCount" data-index="${index}" aria-label="拍摄条数"><button type="button" data-action="shootMore" data-index="${index}">＋</button></div></label>`) : videoField(item,index);
-    const expectedInput = `<label class="revision-estimate">预计修改时间（小时）<span class="revision-hours-stepper"><button type="button" data-action="hoursLess" data-index="${index}" aria-label="预计时间减少0.5小时">−</button><input type="number" min="0.1" step="any" data-action="expectedHours" data-index="${index}" value="${item.expectedHours || ''}" placeholder="如 0.5"><button type="button" data-action="hoursMore" data-index="${index}" aria-label="预计时间增加0.5小时">＋</button></span></label>`;
+    const autoRevision = revision && usePoints && !external;
+    const expectedInput = revision && !external ? revisionEstimateHtml(item,index,autoRevision) : '';
     const typeControl = editorState.entry.schemaVersion===2 ? '' : `<label>制作类型<select data-action="productionType" data-index="${index}">${placeholderOption('请选择制作类型',!item.productionType)}${optionHtml(PRODUCTION_TYPES, item.productionType)}</select></label>`;
     const removeControl = `<button type="button" class="video-remove" data-action="remove" data-index="${index}" aria-label="删除第${index + 1}项制作"${editorState.entry.items.length === 1 ? ' disabled' : ''}>×</button>`;
-    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}<label>制作内容<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${selectableRules(shooting ? '拍摄' : item.productType,item.ruleId).map(rule => ruleOptionHtml(rule,item.ruleId)).join('')}</select></label><label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label><label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)} 分` : '—'}</output></label><label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || (rule?'待评估':'—'))}</output></label></div>`;
+    const meta = external ? '' : `<div class="video-row-meta${shooting ? ' shooting-meta' : ''}">
+      ${shooting ? '' : `<label>产品类型<select data-action="productType" data-index="${index}">${placeholderOption('请选择产品类型',!item.productType)}${optionHtml(PRODUCT_TYPES.filter(type => type !== '拍摄'),item.productType)}</select></label>`}
+      <label>${autoRevision ? '初稿制作内容' : '制作内容'}<select data-action="ruleId" data-index="${index}"${!item.productType ? ' disabled' : ''}>${placeholderOption(item.productType?'请选择制作内容':'先选择产品类型',!item.ruleId)}${selectableRules(shooting ? '拍摄' : item.productType,item.ruleId).map(rule => ruleOptionHtml(rule,item.ruleId,usePoints,autoRevision)).join('')}</select></label>
+      <label class="video-auto-field">难度分级<output>${escapeHtml(rule?.difficulty || '—')}</output></label>
+      ${autoRevision ? '' : `<label class="video-auto-field video-points">分数<output>${revision ? '人工评分' : grade ? `<small>${escapeHtml(grade)}</small> ${escapeHtml(score)} 分` : '—'}</output></label>`}
+      <label class="video-auto-field">${revision?'初稿参考时间':'预计时间'}<output>${escapeHtml(rule?.productType === '拍摄' ? rule.duration : rule?.hours || (rule?'待评估':'—'))}</output></label></div>`;
     if(!item.productionType) return `<article class="structured-item video-work-item" data-item-index="${index}"><div class="video-type-only">${typeControl}${removeControl}</div></article>`;
     if(shooting) return `<article class="structured-item video-work-item shooting-work-item" data-item-index="${index}"><div class="shooting-top-row${external ? ' external-shooting-row' : ''}">${typeControl}${videoInput}${meta}${removeControl}</div></article>`;
     return `<article class="structured-item video-work-item ${revision ? 'revision-work-item work-revision' : 'work-editing'}" data-item-index="${index}">
       <div class="production-video-names">${videoInput}</div>
-      <div class="production-top-row${external ? ' external-production-row' : revision ? ' revision-top-row' : ''}">
-      ${typeControl}${meta}${revision && !external ? expectedInput : ''}${removeControl}
+      <div class="production-top-row${external ? ' external-production-row' : revision ? ' revision-top-row' : ''}${autoRevision ? ' auto-revision' : ''}">
+      ${typeControl}${meta}${expectedInput}${removeControl}
       </div>
     </article>`;
   }
@@ -342,7 +387,8 @@
       </div></div></div>` : '';
     modal.querySelector('[data-role="title"]').textContent = options.mode === 'edit' ? '编辑排班单' : '新增排班单';
     const last = entry.endDate && entry.endDate!==options.date ? ' 至 '+entry.endDate.slice(5) : '';
-    modal.querySelector('[data-role="context"]').textContent = [options.personName, (options.date||'')+last].filter(Boolean).join(' · ');
+    const focus=last&&options.focusDate?'选中 '+options.focusDate.slice(5):'';
+    modal.querySelector('[data-role="context"]').textContent = [options.personName, (options.date||'')+last,focus].filter(Boolean).join(' · ');
     const scrollBody=modal.querySelector('[data-role="body"]');
     const previousScroll=scrollBody.scrollTop;
     modal.querySelector('[data-role="body"]').innerHTML = `
@@ -412,6 +458,27 @@
     if (el) el.textContent = message || '';
   }
 
+  // Only include complete SKUs in the preview; empty lines have a legacy default
+  // difficulty but do not reserve points until a production rule is selected.
+  function pointPreview(entry, options, dates) {
+    if (!entry || entry.schemaVersion !== 2 || !currentScale(entry.startDate || options.date)) return '';
+    const items = entry.items.filter(item => item.productionType === '修改' ? item.expectedHours > 0 : item.ruleId);
+    const draft = {...entry, items};
+    const total = points.points(draft);
+    const before = options.mode === 'edit' ? options.entry : null;
+    const incomplete = items.length !== entry.items.length;
+    const heading = items.length ? total + ' 分' : '待填写';
+    const days = (options.dailyPoints ? dates : []).map(date => {
+      const other = Math.round((Number(options.dailyPoints?.[date]) || 0) * 100);
+      const was = other + Math.round(points.dailyPoints(before,date,options.date) * 100);
+      const now = other + Math.round(points.dailyPoints(draft,date,options.date) * 100);
+      const status = now > 1500 ? '超出 ' + ((now - 1500)/100) + ' 分，请与编导确认' : now === 1500 ? '已排满' : '可排 ' + ((1500 - now)/100) + ' 分';
+      return `<div class="point-day${now>1500?' over':now===1500?' full':''}"><time>${escapeHtml(date.slice(5))}</time><span>${was/100} → <strong>${now/100} 分</strong></span><small>${status}</small></div>`;
+    }).join('');
+    return `<section class="point-preview"><div class="draft-total"><b>${incomplete&&items.length?'已填小计':'本单'}</b><strong>${heading}</strong></div>
+      <small>${entry.external?'外协仅看排期，不计入制作老师的绩效':'每日占用 · 15 分为满档'}</small>${days}</section>`;
+  }
+
   function renderWorkload(){
     if(!editorState||!globalThis.ScheduleDomain)return;
     const {entry,options}=editorState,domain=globalThis.ScheduleDomain;
@@ -424,7 +491,8 @@
       const busy=options.existingScheduleDays?.includes(day.date)||day.existing||options.unknownWorkload?.[day.date];
       return `<div class="workload-day${busy?' is-busy':''}"><span>${escapeHtml(day.date.slice(5))}</span><small>${busy?'已有排期，请协调':'暂无其他排期'}</small></div>`;
     });
-    gauge.innerHTML='<section><b>已有排期</b>'+days.join('')+'</section><section><b>参考制作时间</b>'+
+    gauge.innerHTML=pointPreview(entry,options,usage.days.map(day=>day.date))+
+      '<section><b>已有排期</b>'+days.join('')+'</section><section><b>参考制作时间</b>'+
       times.map((value,i)=>`<p>第 ${i+1} 项<strong>${escapeHtml(value)}</strong></p>`).join('')+
       '<small>仅供排期参考，不代表实际工时或制作老师的绩效效率。</small></section>';
   }
@@ -458,16 +526,61 @@
 
   function nameUsedElsewhere(index,slot,name){const domain=globalThis.ScheduleDomain;const key=domain?.titleKey(name);return key&&editorState.entry.items.some((item,i)=>(item.productionType==='拍摄'?(item.shootingVideos||[]):[item]).some((video,s)=>(i!==index||s!==slot)&&domain.titleKey(video.videoName)===key));}
 
+  function videoScope(video, current) {
+    const {options} = current;
+    const related = options.relatedOrders || [];
+    const linked = related.filter(order => order.entry?.items?.some(item => item.videoId === video.id));
+    const original = linked.find(order => order.entry.taskType === '剪辑');
+    const usePoints = original ? currentScale(original.entry.startDate || original.date) : editorUsesPoints();
+    const initial = original?.entry.items.find(item => item.videoId === video.id);
+    return {linked, usePoints, initial};
+  }
+
+  function catalogRating(rule, scope) {
+    if (!rule) return '—';
+    const saved = scope.initial?.ruleId === rule.id ? scope.initial.score : null;
+    return rule.grade + ' · ' + (saved ?? scoreForRule(rule,scope.usePoints)) + ' 分';
+  }
+
+  function linkedOrdersHtml(video, rule, scope) {
+    if (!scope.linked.length) return '';
+    const rows = scope.linked.map(({entry,personName,date}) => {
+      const item = entry.items.find(value => value.videoId===video.id);
+      const start = entry.startDate || date || '';
+      const span = start + (entry.endDate && entry.endDate!==start ? ' 至 ' + entry.endDate.slice(5) : '');
+      let change = '人工复核';
+      if (item.productionType==='修改') {
+        if (currentScale(start)) change = points.itemPoints(item) + ' 分（按时长）';
+      } else if (rule) {
+        const after = rule.id===item.ruleId ? item.score : scoreForRule(rule,currentScale(start));
+        change = item.score===after ? after+' 分' : item.score+' → '+after+' 分';
+      } else change = '待选档位';
+      return `<li><span>${escapeHtml(personName)} · ${escapeHtml(item.productionType)}<time>${escapeHtml(span)}</time></span><strong>${escapeHtml(change)}</strong></li>`;
+    });
+    return `<section class="video-order-impact"><b>关联 ${rows.length} 张排班单</b><small>仅显示该视频的分数</small><ul>${rows.join('')}</ul></section>`;
+  }
+
   function videoDialogHtml(video,remove,index){
     const selected=video.ruleId||editorState?.entry.items[index]?.ruleId||'',rule=RULES.find(r=>r.id===selected),product=rule?.productType||video.productType||'';
-    return `<section class="video-catalog-modal${remove?'':' video-info-modal'}" role="dialog" aria-modal="true" aria-labelledby="videoCatalogTitle"><header class="structured-modal-head"><h3 id="videoCatalogTitle">${remove?'删除视频':'编辑视频信息'}</h3><button type="button" class="btn" data-video-dialog="cancel" aria-label="关闭视频弹窗">✕</button></header><div class="video-catalog-body">${remove?`<p>确定删除《${escapeHtml(video.name)}》？</p><small>已被排班引用的视频不能删除。</small>`:`<p>保留同一个视频，更新关联的未封账排班。</p><label>视频名称<input maxlength="120" value="${escapeHtml(video.name)}" data-video-dialog="name"></label><div class="video-info-selects"><label>产品类型<select data-video-dialog="productType">${placeholderOption('请选择产品类型',!product)}${optionHtml(PRODUCT_TYPES.filter(p=>p!=='拍摄'),product)}</select></label><label>制作内容<select data-video-dialog="ruleId">${placeholderOption('请选择制作内容',!selected)}${selectableRules(product,selected).map(r=>ruleOptionHtml(r,selected)).join('')}</select></label></div><div class="video-info-metrics"><label>难度分级<output data-video-dialog="difficulty">${escapeHtml(rule?.difficulty||'—')}</output></label><label>基础分<output data-video-dialog="score">${rule?escapeHtml(rule.grade)+' · '+rule.score+' 分':'—'}</output></label><label>参考制作时间<output data-video-dialog="hours">${escapeHtml(rule?.hours||'待评估')}</output></label></div><small>飞书已填积分保留；已封账视频不可直接修改。</small>`}<p class="structured-error" data-video-dialog="error" aria-live="polite"></p></div><footer class="structured-modal-foot"><button type="button" class="btn" data-video-dialog="cancel">取消</button><button type="button" class="btn ${remove?'video-danger-confirm':'btn-p'}" data-video-dialog="save">${remove?'确认删除':'保存视频信息'}</button></footer></section>`;
+    const scope=videoDialogState.scope;
+    return `<section class="video-catalog-modal${remove?'':' video-info-modal'}" role="dialog" aria-modal="true" aria-labelledby="videoCatalogTitle"><header class="structured-modal-head"><h3 id="videoCatalogTitle">${remove?'删除视频':'编辑视频信息'}</h3><button type="button" class="btn" data-video-dialog="cancel" aria-label="关闭视频弹窗">✕</button></header><div class="video-catalog-body">${remove?`<p>确定删除《${escapeHtml(video.name)}》？</p><small>已被排班引用的视频不能删除。</small>`:`<p>修改共享视频资料会更新关联排班，不算一次返修。</p><label>视频名称<input maxlength="120" value="${escapeHtml(video.name)}" data-video-dialog="name"></label><div class="video-info-selects"><label>产品类型<select data-video-dialog="productType">${placeholderOption('请选择产品类型',!product)}${optionHtml(PRODUCT_TYPES.filter(p=>p!=='拍摄'),product)}</select></label><label>制作内容<select data-video-dialog="ruleId">${placeholderOption('请选择制作内容',!selected)}${selectableRules(product,selected).map(r=>ruleOptionHtml(r,selected,scope.usePoints)).join('')}</select></label></div><div class="video-info-metrics"><label>难度分级<output data-video-dialog="difficulty">${escapeHtml(rule?.difficulty||'—')}</output></label><label>基础分<output data-video-dialog="score">${escapeHtml(catalogRating(rule,scope))}</output></label><label>参考制作时间<output data-video-dialog="hours">${escapeHtml(rule?.hours||'待评估')}</output></label></div><div data-video-dialog="preview" aria-live="polite">${linkedOrdersHtml(video,rule,scope)}</div><small>飞书已填积分保留；已封账视频不可直接修改。</small>`}<p class="structured-error" data-video-dialog="error" aria-live="polite"></p></div><footer class="structured-modal-foot"><button type="button" class="btn" data-video-dialog="cancel">取消</button><button type="button" class="btn ${remove?'video-danger-confirm':'btn-p'}" data-video-dialog="save">${remove?'确认删除':'保存视频信息'}</button></footer></section>`;
   }
   function updateVideoDialogRule(productChanged=false){
     const modal=document.getElementById('videoCatalogDialog');if(!modal)return;
     const product=modal.querySelector('[data-video-dialog="productType"]').value,select=modal.querySelector('[data-video-dialog="ruleId"]');
-    if(productChanged)select.innerHTML=placeholderOption('请选择制作内容',true)+selectableRules(product).map(r=>ruleOptionHtml(r,'')).join('');
+    const {current,video,scope}=videoDialogState;
+    if(productChanged)select.innerHTML=placeholderOption('请选择制作内容',true)+selectableRules(product).map(r=>ruleOptionHtml(r,'',scope.usePoints)).join('');
     const rule=RULES.find(r=>r.id===select.value);
-    for(const [key,value]of Object.entries({difficulty:rule?.difficulty||'—',score:rule?rule.grade+' · '+rule.score+' 分':'—',hours:rule?.hours||'待评估'}))modal.querySelector(`[data-video-dialog="${key}"]`).textContent=value;
+    for(const [key,value]of Object.entries({difficulty:rule?.difficulty||'—',score:catalogRating(rule,scope),hours:rule?.hours||'待评估'}))modal.querySelector(`[data-video-dialog="${key}"]`).textContent=value;
+    const preview=modal.querySelector('[data-video-dialog="preview"]');
+    if (!preview) return;
+    const {entry,options}=current;
+    preview.innerHTML=linkedOrdersHtml(video,rule,scope);
+    if (!globalThis.ScheduleDomain || !options.dailyPoints) return;
+    if (!rule || rule.id===video.ruleId || !editorUsesPoints() || entry.taskType!=='剪辑' || !entry.items.some(item=>item.videoId===video.id)) return;
+    const items=entry.items.map(item=>item.videoId===video.id ? {...item,ruleId:rule.id,score:rule.score} : item);
+    const {start,end}=globalThis.ScheduleDomain.range(entry,options.date);
+    preview.innerHTML+=pointPreview({...entry,items},options,globalThis.ScheduleDomain.dates(start,end));
   }
   async function editSelectedVideo(index){
     try{const current=editorState,item=current?.entry.items[index];if(!item?.videoId)return;
@@ -477,7 +590,7 @@
     }catch(error){showEditorError(error.message);}
   }
   function openVideoDialog(index,slot,video,remove){
-    closeVideoDialog();videoDialogState={current:editorState,index,slot,video,remove};
+    closeVideoDialog();videoDialogState={current:editorState,index,slot,video,remove,scope:videoScope(video,editorState)};
     const overlay=document.createElement('div');overlay.id='videoCatalogDialog';overlay.className='modal-overlay structured-overlay video-catalog-overlay';
     overlay.innerHTML=videoDialogHtml(video,remove,index);
     overlay.addEventListener('click',event=>{const action=event.target.closest('[data-video-dialog]')?.dataset.videoDialog;if(action==='cancel')closeVideoDialog();if(action==='save')submitVideoDialog();});
@@ -503,9 +616,22 @@
     const rule=RULES.find(r=>r.id===result.video.ruleId);
     if(!remove&&current.entry.items[index]&&!current.entry.items[index].videoId&&current.entry.items[index].videoName===video.name)Object.assign(current.entry.items[index],{videoId:id,videoName:result.video.name});
     for(const detail of current.entry.items)for(const candidate of detail.productionType==='拍摄'?(detail.shootingVideos||[]):[detail])if(candidate.videoId===id){candidate.videoId=remove?'':id;candidate.videoName=remove?'':result.video.name;}
-    if(!remove&&rule)for(const detail of current.entry.items)if(detail.videoId===id){Object.assign(detail,{ruleId:rule.id,productType:rule.productType,difficulty:rule.difficulty,expectedTime:rule.hours||''});if(detail.productionType==='剪辑')Object.assign(detail,{grade:rule.grade,score:rule.score});else detail.referenceLocked=true;}
+    if(!remove&&rule)for(const detail of current.entry.items)if(detail.videoId===id){
+      const changed=detail.ruleId!==rule.id;
+      Object.assign(detail,{ruleId:rule.id,productType:rule.productType,difficulty:rule.difficulty,expectedTime:rule.hours||''});
+      if(detail.productionType==='剪辑') {
+        if (changed) Object.assign(detail,{grade:rule.grade,score:scoreForRule(rule,editorUsesPoints())});
+      } else detail.referenceLocked=true;
+    }
     for(const detail of current.entry.items)if(detail.productionType==='拍摄'){detail.videoName=detail.shootingVideos.map(v=>v.videoName).join('、');detail.videoId=detail.shootingVideos[0]?.videoId||'';}
-    if(result.state){const latest=globalThis.ScheduleDomain?.tasks(result.state).get(current.entry.orderId)?.entry;if(latest)current.options.entry=JSON.parse(JSON.stringify(latest));if(current.options.onVideoUpdated)await current.options.onVideoUpdated(result.state);else if(typeof globalThis.loadData==='function')await globalThis.loadData();}
+    if(result.state){
+      const tasks=globalThis.ScheduleDomain?.tasks(result.state);
+      const latest=tasks?.get(current.entry.orderId)?.entry;
+      if(latest)current.options.entry=JSON.parse(JSON.stringify(latest));
+      if(tasks && current.options.relatedOrders)current.options.relatedOrders=[...tasks.values()];
+      if(current.options.onVideoUpdated)await current.options.onVideoUpdated(result.state);
+      else if(typeof globalThis.loadData==='function')await globalThis.loadData();
+    }
     current.videoResults={};closeVideoDialog();renderEditor();showEditorError('');
     }catch(error){if(videoDialogState===dialog)errorEl.textContent=error.message;}finally{dialog.saving=false;button.disabled=false;}
   }
@@ -731,11 +857,12 @@
     if (key === 'videoName') { item.nameConfirmed = true; item.videoId = ''; item.ratingLocked=false;item.referenceLocked=false; }
     if (key === 'ruleId') {
       const rule = RULES.find(rule => rule.id === value);
-      if (rule) { item.difficulty = rule.difficulty; item.expectedTime = rule.productType === '拍摄' ? rule.duration : rule.hours; if (!item.manualScore) { item.grade = rule.grade; item.score = rule.score; } }
+      if (rule) { item.difficulty = rule.difficulty; item.expectedTime = rule.productType === '拍摄' ? rule.duration : rule.hours; if (!item.manualScore && item.productionType !== '修改') { item.grade = rule.grade; item.score = scoreForRule(rule,editorUsesPoints()); } }
     }
     if (key === 'productType') { item.ruleId = ''; item.grade = ''; item.score = null; }
     if (key === 'productionType' && value === '拍摄') { item.productType = '拍摄'; item.shootingVideos ||= [{videoName:item.videoName,videoId:item.videoId}]; item.ruleId = ''; item.grade = ''; item.score = null; }
     if (key === 'productionType' && value !== '拍摄') { item.productType = ''; item.ruleId = ''; item.grade = ''; item.score = null; }
+    if (item.productionType === '修改' && editorUsesPoints()) item.score = revisionScore(item.expectedHours);
   }
 
   function onFieldChange(target) {
@@ -748,12 +875,12 @@
       const previous=entry.taskType;
       entry.taskType=target.value;
       if(previous && previous!=='拍摄' && target.value!=='拍摄'){
-        entry.items=entry.items.map(item=>newItem({...item,productionType:target.value,expectedHours:0,referenceLocked:Boolean(item.videoId&&item.ruleId)}));
+        entry.items=entry.items.map(item=>newItem({...item,productionType:target.value,expectedHours:0,referenceLocked:Boolean(item.videoId&&item.ruleId)},editorUsesPoints()));
       } else {
         // A shoot has no named videos. Keep the other draft while switching tabs.
         if(previous)editorState[previous==='拍摄'?'shootDraft':'videoDraft']=entry.items;
         const remembered=target.value==='拍摄'?editorState.shootDraft:editorState.videoDraft;
-        entry.items=remembered?.map(item=>item.productionType===target.value?item:newItem({...item,productionType:target.value,expectedHours:0}))||[newItem({productionType:target.value})];
+        entry.items=remembered?.map(item=>item.productionType===target.value?item:newItem({...item,productionType:target.value,expectedHours:0},editorUsesPoints()))||[newItem({productionType:target.value})];
       }
       editorState.linkageError='';
       editorState.linkageToken=null;
@@ -774,6 +901,10 @@
     if (action === 'evidence') { uploadEvidence(target).catch(error => showEditorError(error.message)); return; }
     if (Number.isInteger(index) && index >= 0 && ['productionType', 'videoName', 'productType', 'difficulty', 'grade', 'score', 'ruleId', 'expectedHours', 'actualHours', 'remark'].includes(action)) {
       updateItem(index, action, target.value);
+      if (action === 'expectedHours') {
+        const output = target.closest('.video-work-item')?.querySelector('[data-revision-score]');
+        if (output) output.textContent = revisionLabel(entry.items[index]);
+      }
       if (action === 'videoName' && fullForm(entry)) {
         const row=target.closest('.video-work-item');
         row?.querySelector('.video-info-edit')?.remove();
@@ -836,8 +967,8 @@
     if (fullForm(entry) && !entry.contact.userId) return '请从钉钉通讯录搜索结果中选择对接人';
     if (fullForm(entry) && entry.items.some(item => item.productionType !== '拍摄' && !item.videoId)) return '请输入视频名称后，点击下方“新增”，或点选已有视频';
     if(entry.items.some(item=>item.productionType==='拍摄'&&(!Number.isSafeInteger(item.shootingQuantity)||item.shootingQuantity<1||item.shootingQuantity>10000)))return '请填写有效拍摄条数';
-    if (fullForm(entry) && entry.items.some(item => (item.productionType !== '修改'||!item.referenceLocked) && !item.ruleId && !item.manualScore)) return '请选择每条视频的制作内容以确定评分';
-    if (fullForm(entry) && entry.items.some(item => item.productionType === '修改' && !(item.expectedHours > 0))) return '请填写预计修改时间（小时）';
+    if (fullForm(entry) && entry.items.some(item => (item.productionType !== '修改'||!item.referenceLocked) && !item.ruleId && !item.manualScore)) return entry.taskType==='修改'?'请补齐新视频的产品类型和初稿制作内容，修改分按预计时间计算':'请选择每条视频的制作内容以确定评分';
+    if (fullForm(entry) && entry.items.some(item => item.productionType === '修改' && (!Number.isFinite(item.expectedHours) || item.expectedHours < 0.1))) return '请填写预计修改时间（至少 0.1 小时）';
     const unnamed = entry.items.findIndex(item => item.productionType!=='拍摄'&&!cleanText(item.videoName));
     if (unnamed >= 0) return `请填写第 ${unnamed + 1} 条视频名称`;
     return '';
@@ -876,10 +1007,14 @@
   }
 
   function openEditor(options = {}) {
-    const seed=options.entry||{schemaVersion:2,taskType:'',startDate:options.date,endDate:options.date,contact:options.defaultContact||{}};
+    let seed=options.entry||{schemaVersion:2,taskType:'',startDate:options.date,endDate:options.date,contact:options.defaultContact||{}};
+    if (options.copyMode && options.date && seed.schemaVersion===2 && seed.startDate!==options.date) {
+      const duration = seed.startDate && seed.endDate ? Math.max(0,(Date.parse(seed.endDate)-Date.parse(seed.startDate))/86400000) : 0;
+      seed={...seed, startDate:options.date, endDate:globalThis.ScheduleDomain.addDays(options.date,duration)};
+    }
     editorState = {
       options:{searchContacts:globalThis.searchDingTalkContacts,...options},
-      entry: normalizeEntry({ ...seed, external: Boolean(options.external) }),
+      entry: normalizeEntry({ ...seed, external: Boolean(options.external) },currentScale(seed.startDate||options.date),!options.copyMode&&Boolean(seed.orderId)),
       contactResults: [],
       contactSearchSequence: 0,
       contactTimer: null,
@@ -908,7 +1043,7 @@
     if (!modal) return;
     const content = modal.querySelector('[data-role="guide-content"]');
     const tones = { '剪辑':'editing', 'AE动效':'motion', 'AI类':'ai', '拍摄':'shooting' };
-    content.innerHTML = `<nav class="guide-product-tabs">${['全部',...PRODUCT_TYPES].map(product => `<button type="button" data-guide-product="${product}" class="${product === activeProduct ? 'active' : ''}">${product}</button>`).join('')}</nav><p class="guide-principle">按实际承担的制作内容判档，不只看时长。修改记录不重复计初稿分。</p>` + PRODUCT_TYPES.filter(product => activeProduct === '全部' || product === activeProduct).map(product => `<section class="guide-product-section guide-${tones[product]}"><header><h4>${product}</h4><span>${product === '拍摄' ? '半天 6 分 · 全天 9 分，同人同日合并核算' : '选择制作内容，对应基础档位与积分'}</span></header><div class="guide-table-scroll"><table><thead><tr><th>制作内容</th><th>难度 / 等级</th><th>基础分</th><th>预计时间</th><th>判定与升档条件</th><th>参考</th></tr></thead><tbody>${RULES.filter(rule => !rule.retired && rule.productType === product).map(rule => `<tr><td><strong>${escapeHtml(rule.content)}</strong><small>${escapeHtml(rule.duration)}</small></td><td>${escapeHtml(rule.difficulty)}<span class="guide-grade grade-${rule.grade}">${rule.grade}</span></td><td class="guide-score">${rule.score}</td><td>${escapeHtml(product === '拍摄' ? rule.duration : rule.hours || '按项目确认')}</td><td class="guide-criteria">${escapeHtml(rule.standard)}<p><b>升档条件</b> ${escapeHtml(rule.upgrade)}</p></td><td>${rule.links.map((url,index) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">案例${index + 1}</a>`).join('<br>') || '—'}</td></tr>`).join('')}</tbody></table></div></section>`).join('');
+    content.innerHTML = `<nav class="guide-product-tabs">${['全部',...PRODUCT_TYPES].map(product => `<button type="button" data-guide-product="${product}" class="${product === activeProduct ? 'active' : ''}">${product}</button>`).join('')}</nav><p class="guide-principle">按实际承担的制作内容判档，不只看时长。营销号初稿每条 5 分，每日 15 分为满档。修改和加班均下修改单，预计 2 小时计 4 分，不重复计初稿分。</p>` + PRODUCT_TYPES.filter(product => activeProduct === '全部' || product === activeProduct).map(product => `<section class="guide-product-section guide-${tones[product]}"><header><h4>${product}</h4><span>${product === '拍摄' ? '半天 10 分 · 全天 15 分，同人同日合并核算' : '选择制作内容，对应基础档位与积分'}</span></header><div class="guide-table-scroll"><table><thead><tr><th>制作内容</th><th>难度 / 等级</th><th>基础分</th><th>预计时间</th><th>判定与升档条件</th><th>参考</th></tr></thead><tbody>${RULES.filter(rule => !rule.retired && rule.productType === product).map(rule => `<tr><td><strong>${escapeHtml(rule.content)}</strong><small>${escapeHtml(rule.duration)}</small></td><td>${escapeHtml(rule.difficulty)}<span class="guide-grade grade-${rule.grade}">${rule.grade}</span></td><td class="guide-score">${rule.score}</td><td>${escapeHtml(product === '拍摄' ? rule.duration : rule.hours || '按项目确认')}</td><td class="guide-criteria">${escapeHtml(rule.standard)}<p><b>升档条件</b> ${escapeHtml(rule.upgrade)}</p></td><td>${rule.links.map((url,index) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">案例${index + 1}</a>`).join('<br>') || '—'}</td></tr>`).join('')}</tbody></table></div></section>`).join('');
     content.onclick = event => { const button = event.target.closest('[data-guide-product]'); if (button) openGuide(button.dataset.guideProduct); };
     modal.style.display = 'flex';
   }
@@ -988,7 +1123,7 @@
     if(action==='taskType'&&editorState){onFieldChange(target);return;}
     if(action==='editVideoInfo'){event.preventDefault();editSelectedVideo(Number(target.dataset.index));return;}
     if(action==='manualProjectMatch'&&editorState){editorState.matchingProject=true;const input=document.querySelector('#structuredScheduleModal [data-action="projectSearch"]');input.disabled=false;input.placeholder='选择要关联的正式项目';input.value='';input.focus();renderProjectResults('');return;}
-    if(['hoursMore','hoursLess'].includes(action)&&editorState){event.preventDefault();const index=Number(target.dataset.index),item=editorState.entry.items[index];item.expectedHours=adjustRevisionHours(item.expectedHours,action==='hoursMore'?.5:-.5);renderEditor();return;}
+    if(['hoursMore','hoursLess'].includes(action)&&editorState){event.preventDefault();const index=Number(target.dataset.index),item=editorState.entry.items[index];updateItem(index,'expectedHours',adjustRevisionHours(item.expectedHours,action==='hoursMore'?.5:-.5));renderEditor();return;}
     if(['taskMore','taskLess'].includes(action)&&editorState){const entry=editorState.entry,delta=action==='taskMore'?1:-1;if(!entry.taskType)return;if(entry.taskType==='拍摄')resizeShooting(0,entry.items[0].shootingQuantity+delta);else if(delta>0)addItem();else removeItem(entry.items.length-1);return;}
     if(action==='voidInitial'&&editorState){
       if(editorState.entry.startDate<globalThis.ScheduleDomain.shanghaiToday()&&!target.dataset.pastConfirmed){

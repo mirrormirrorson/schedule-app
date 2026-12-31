@@ -5,6 +5,13 @@ CREATE TABLE IF NOT EXISTS app_state (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS app_point_migrations (
+  version TEXT PRIMARY KEY,
+  revision BIGINT NOT NULL,
+  summary JSONB NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS history_entries (
   id TEXT PRIMARY KEY,
   op_id TEXT,

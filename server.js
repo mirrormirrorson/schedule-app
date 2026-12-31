@@ -12,6 +12,7 @@ const {
 const { DingTalkDirectory } = require('./lib/dingtalk-directory');
 const PrimaryVideos=require('./lib/video-catalog');
 const ScheduleDomain = require('./public/js/schedule-domain');
+const Compensation = require('./lib/schedule-compensations');
 const { ScheduleGroupConflict, validateScheduleGroups } = require('./lib/schedule-groups');
 const {validateManagementTransition}=require('./lib/management-policy');
 const {
@@ -30,6 +31,12 @@ const DB_PATH = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
   : path.join(__dirname, 'data', 'db.json');
 const DATABASE_URL = process.env.DATABASE_URL || '';
+const {CUTOFF, upgradePointScale} = require('./lib/point-scale-upgrade');
+const applyPointUpgrade = Boolean(DATABASE_URL) && process.env.SCHEDULE_V2_START_DATE === CUTOFF;
+if (applyPointUpgrade) {
+  process.env.POINT_SCALE_START = CUTOFF;
+  process.env.POINT_SCALE_BACKFILL = CUTOFF;
+}
 const MAX_HISTORY = 8000;
 const MAX_PATCHES = 3000;
 const USER_LAST_SEEN_WRITE_INTERVAL_MS = Math.max(
@@ -101,7 +108,7 @@ let feishuLocalSync = null;
 let localPreviewScenario=['today','before','after'].includes(process.env.LOCAL_PREVIEW_SCENARIO)?process.env.LOCAL_PREVIEW_SCENARIO:'today';
 const localPreviewEnabled=!DATABASE_URL&&process.env.LOCAL_LAUNCH_PREVIEW==='true';
 function scheduleNow(){return new Date(localPreviewEnabled&&localPreviewScenario!=='today'?(localPreviewScenario==='before'?'2026-12-07T13:59:00+08:00':'2026-12-07T14:01:00+08:00'):Date.now());}
-app.get('/js/rollout-config.js',(req,res)=>{res.set('Cache-Control','no-store').type('application/javascript').send('globalThis.ScheduleRolloutConfig='+JSON.stringify({startDate:process.env.SCHEDULE_V2_START_DATE||'',localPreview:localPreviewEnabled,scenario:localPreviewScenario,now:localPreviewEnabled&&localPreviewScenario!=='today'?scheduleNow().toISOString():null})+';');});
+app.get('/js/rollout-config.js',(req,res)=>{res.set('Cache-Control','no-store').type('application/javascript').send('globalThis.ScheduleRolloutConfig='+JSON.stringify({startDate:process.env.SCHEDULE_V2_START_DATE||'',pointScaleStart:process.env.POINT_SCALE_START||'',localPreview:localPreviewEnabled,scenario:localPreviewScenario,now:localPreviewEnabled&&localPreviewScenario!=='today'?scheduleNow().toISOString():null})+';');});
 app.post('/api/local-preview/scenario',(req,res)=>{if(!localPreviewEnabled)return res.sendStatus(404);if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))return res.sendStatus(403);if(!['today','before','after'].includes(req.body.scenario))return res.status(400).json({error:'Invalid scenario'});localPreviewScenario=req.body.scenario;res.json({ok:true,scenario:localPreviewScenario});});
 app.get('/js/project-catalog.js', (req, res, next) => {
   if (!feishuLocalSync) return next();
@@ -137,18 +144,20 @@ app.post('/api/structured-orders/:id/void-initial',async(req,res,next)=>{
   try {
     const actor=await authorizedAccount(req.body?.actor);
     if(!actor?.isPermissionAdmin)return res.status(403).json({ok:false,error:'只有管理员可以作废初稿'});
-    if(!feishuLocalSync)return res.status(503).json({ok:false,error:'视频目录未启用'});
     const state=await store.getState(),task=ScheduleDomain.tasks(state).get(req.params.id);
     if(!task||task.entry.schemaVersion!==2||task.entry.taskType!=='剪辑')return res.status(400).json({ok:false,error:'只能作废新格式初稿剪辑单'});
     const target=['schedules',task.week,task.group,task.personId+'_'+task.date],before=readPath(state,target),remaining=before.value.filter(entry=>entry.orderId!==task.entry.orderId);
     const mutationId='void-initial-'+crypto.randomUUID();
     const historyEntries=normalizeHistoryEntries([{id:mutationId,opId:mutationId,ts:nowIso(),user:actor.name,actorId:actor.id,week:task.week,person:task.personName,personId:task.personId,date:task.date,groupId:task.group,action:'delete',content:'管理员作废初稿：'+task.entry.note,voidedInitial:task.entry}]);
-    const result=await store.applyPatch({mutationId,changes:[{path:target,before,after:remaining.length?{exists:true,value:remaining}:{exists:false}}],historyEntries,
+    const result=await store.applyPatch({mutationId,actor,changes:[{path:target,before,after:remaining.length?{exists:true,value:remaining}:{exists:false}}],historyEntries,
       releaseCandidates: releaseWatchFor(actor.name)});
     if(result.conflicts.length)return res.status(409).json({ok:false,error:'排班已更新，请刷新后重试'});
     if (result.groupNotificationWake) groupNotificationDispatcher.wake(DINGTALK_GROUP_RELEASE_DELAY_MS);
-    for(const asset of Object.values(feishuLocalSync.state.videos))if(asset.initialOrderId===task.entry.orderId){delete asset.initialOrderId;delete asset.initialItemId;delete asset.initialGrade;delete asset.initialPoints;delete asset.ruleId;delete asset.productType;}
-    feishuLocalSync.persist();feishuLocalSync.observe(result.state);
+    if (feishuLocalSync) {
+      for(const asset of Object.values(feishuLocalSync.state.videos))if(asset.initialOrderId===task.entry.orderId){delete asset.initialOrderId;delete asset.initialItemId;delete asset.initialGrade;delete asset.initialPoints;delete asset.ruleId;delete asset.productType;}
+      try { feishuLocalSync.persist();feishuLocalSync.observe(result.state); }
+      catch (error) { console.error('[feishu-local-enqueue]', error.message); }
+    }
     return res.json({ok:true,state:result.state});
   }catch(error){next(error);}
 });
@@ -385,6 +394,9 @@ function loadSeed() {
 function editableState(source) {
   const result = {};
   if(source?.videoCatalog!==undefined)result.videoCatalog=cloneJson(source.videoCatalog);
+  for (const key of Compensation.protectedRoots) {
+    if (source?.[key] !== undefined) result[key] = cloneJson(source[key]);
+  }
   for (const key of EDITABLE_ROOTS) {
     if (source && source[key] !== undefined) result[key] = cloneJson(source[key]);
   }
@@ -533,7 +545,7 @@ class ScheduleDeltas {
   }
 
   append(revision, applied) {
-    const delta = applied.filter(change => EDITABLE_ROOTS.has(change.path[0]));
+    const delta = applied.filter(change => EDITABLE_ROOTS.has(change.path[0]) || Compensation.protectedRoots.has(change.path[0]));
     const bytes = Buffer.byteLength(JSON.stringify(delta));
     this.entries.set(revision, {delta, bytes});
     this.bytes += bytes;
@@ -627,7 +639,7 @@ class FileStore {
     return { _revision: this.revision, _updated: this.updatedAt };
   }
 
-  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition, videoEdit }) {
+  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition, videoEdit, actor }) {
     return this.withLock(async () => {
       if (this.mutations.has(mutationId)) {
         return { duplicate: true, state: await this.getState(), conflicts: [], groupNotificationWake: false };
@@ -637,6 +649,9 @@ class FileStore {
         return { duplicate: false, state: await this.getState(), conflicts: result.conflicts, groupNotificationWake: false };
       }
       authorizeTransition?.(this.document,result.nextData);
+      historyEntries = Compensation.reconcile(this.document, result.nextData, {
+        mutationId, historyEntries, actor, history:this.history, now:scheduleNow(), applied:result.applied,
+      });
       const watches = typeof releaseCandidates === 'function'
         ? releaseCandidates(this.document, result.nextData) : releaseCandidates;
       this.document = result.nextData;
@@ -664,6 +679,7 @@ class FileStore {
       if(this.document.videoCatalog!==undefined)nextDocument.videoCatalog=cloneJson(this.document.videoCatalog);
       authorizeTransition?.(this.document,nextDocument);
       validateScheduleState(this.document, nextDocument);
+      Compensation.protectReplacement(this.document, nextDocument, scheduleNow());
       if(nextDocument.videoCatalog)nextDocument.videoCatalog=PrimaryVideos.reconcileCatalog(nextDocument.videoCatalog,nextDocument);
       this.document = nextDocument;
       this.revision += 1;
@@ -756,9 +772,10 @@ class FileStore {
   async removeHistory(opIds, actor) {
     return this.withLock(async () => {
       const wanted = new Set(opIds);
-      const removed = this.history.filter(item => item.opId && wanted.has(item.opId));
+      const removable = item => item.opId && wanted.has(item.opId) && !item.releases?.length;
+      const removed = this.history.filter(removable);
       if (removed.some(item => item.user !== actor.name || (item.actorId != null && item.actorId !== actor.id))) throw historyMismatch();
-      this.history = this.history.filter(item => !(item.opId && wanted.has(item.opId)));
+      this.history = this.history.filter(item => !removable(item));
       if (removed.length) this.historyVersion = historyVersionOf(this.history);
       await this.persist();
       return cloneJson(removed);
@@ -974,6 +991,10 @@ class PostgresStore {
        ON CONFLICT (id) DO NOTHING`,
       [JSON.stringify(seedData)],
     );
+    if (applyPointUpgrade) {
+      this.pointUpgrade = await upgradePointScale(this.pool);
+      console.log('[points]', CUTOFF, this.pointUpgrade);
+    }
     await this.refreshCachesFromDb();
   }
 
@@ -1064,13 +1085,13 @@ class PostgresStore {
     return { ...this.meta };
   }
 
-  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition, videoEdit }) {
+  async applyPatch({ mutationId, changes, historyEntries, notificationBatches = [], releaseCandidates = [], authorizeTransition, videoEdit, actor }) {
     return this.withWriteLock(() => this.applyPatchLocked({
-      mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition, videoEdit,
+      mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition, videoEdit, actor,
     }));
   }
 
-  async applyPatchLocked({ mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition, videoEdit }) {
+  async applyPatchLocked({ mutationId, changes, historyEntries, notificationBatches, releaseCandidates, authorizeTransition, videoEdit, actor }) {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -1093,6 +1114,9 @@ class PostgresStore {
       }
 
       authorizeTransition?.(editableState(currentState),result.nextData);
+      historyEntries = Compensation.reconcile(currentState, result.nextData, {
+        mutationId, historyEntries, actor, history:this.historyCache, now:scheduleNow(), applied:result.applied,
+      });
       const updated = await client.query(
         `UPDATE app_state
          SET data = $1::jsonb, revision = revision + 1, updated_at = NOW()
@@ -1155,6 +1179,7 @@ class PostgresStore {
     next={...next,videoCatalog:PrimaryVideos.reconcileCatalog(current.videoCatalog||{},next)};
     authorizeTransition?.(current,editableState(next));
     validateScheduleState(current, editableState(next));
+    Compensation.protectReplacement(current, next, scheduleNow());
     const updated = await this.pool.query(
       `UPDATE app_state
        SET data = $1::jsonb, revision = revision + 1, updated_at = NOW()
@@ -1286,7 +1311,7 @@ class PostgresStore {
     // have a user name but no actorId. No extra Neon round trip is needed.
     const result = await this.pool.query(
       `WITH target AS (
-         SELECT id, data FROM history_entries WHERE op_id = ANY($1::text[]) FOR UPDATE
+         SELECT id, data FROM history_entries WHERE op_id = ANY($1::text[]) AND NOT (data ? 'releases') FOR UPDATE
        ), denied AS (
          SELECT 1 FROM target WHERE data->>'user' IS DISTINCT FROM $2
            OR COALESCE(data->>'actorId', $3) <> $3 LIMIT 1
@@ -1714,6 +1739,10 @@ function signedHistory(raw, actor) {
     if ((item.user != null && item.user !== actor.name) ||
         (item.actorId != null && item.actorId !== actor.id)) throw historyMismatch();
     delete item.actor;
+    // Release snapshots are calculated from the committed schedule, never supplied by a browser.
+    delete item.releases;
+    delete item.noChargeMoves;
+    delete item.placementChanges;
     item.user = actor.name;
     item.actorId = actor.id;
   }
@@ -1736,6 +1765,7 @@ app.get('/api/health', async (req, res, next) => {
       revision: state._revision,
       updated: state._updated,
       release: String(process.env.RENDER_GIT_COMMIT || '').slice(0, 12) || null,
+      ...(store.pointUpgrade && {pointsRevision:Number(store.pointUpgrade.revision)}),
       groupNotifications: {
         enabled: groupNotificationDispatcher.enabled,
         dailyScheduler: dailyVacancyScheduler.enabled,
@@ -1776,6 +1806,12 @@ app.post('/api/state/patch', async (req, res, next) => {
       return res.status(400).json({ ok: false, error: 'invalid mutationId' });
     }
     const changes = normalizeChanges(req.body.changes || []);
+    // An already open pre-upgrade tab cannot preview a release slip or use
+    // the new score rules. Refuse its edits before queuing any side effects.
+    if (applyPointUpgrade && req.body.pointScaleStart !== CUTOFF &&
+        changes.some(change => change.path[0] === 'schedules')) {
+      return res.status(428).json({ok:false,error:'排班已升级至每天 15 分，请刷新页面后核对排班再操作'});
+    }
     const actor = (req.body.actor || req.body.historyEntries?.length) ? await historyActor(req) : null;
     const historyEntries = signedHistory(req.body.historyEntries || [], actor);
     const futureScheduleWeeks = futureScheduleWeeksFromChanges(changes);
@@ -1827,7 +1863,7 @@ app.post('/api/state/patch', async (req, res, next) => {
       : [];
     const result = await store.applyPatch({
       authorizeTransition:(before,after)=>validateManagementTransition(before,after,actor),
-      mutationId, changes, historyEntries, notificationBatches, releaseCandidates,
+      mutationId, changes, historyEntries, notificationBatches, releaseCandidates, actor,
     });
     if (result.conflicts.length) {
       return res.status(409).json({

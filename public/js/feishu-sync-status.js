@@ -2,6 +2,7 @@ let feishuStatusTimer;
 async function refreshFeishuSyncStatus(){
  if(window.ScheduleVirtualTutorial){const label=document.getElementById('feishuSyncStatus');if(label){label.textContent='转跳绩效表';label.className='btn performance-table-link';label.title='正式排班后点击这里，可打开制作老师的绩效表；教学中不跳转';label.onclick=event=>event.preventDefault();}return;}
  const el=document.getElementById('feishuSyncStatus'),retry=document.getElementById('feishuRetryButton');if(!el)return;
+ if(el.disabled)return; // The offline copy has no external link or sync work.
  clearTimeout(feishuStatusTimer);let delay=30000;
  try{
   if(document.hidden){feishuStatusTimer=setTimeout(refreshFeishuSyncStatus,delay);return;}

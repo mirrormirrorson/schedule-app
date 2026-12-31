@@ -205,6 +205,9 @@ function logChanges(changes, opId, opMeta) {
     if (ids.size) entry.orderIds = [...ids];
     return [entry];
   });
+  if (opMeta?.originalOpId) for (const entry of entries) {
+    entry.detail = {...entry.detail, via:opMeta.via, originalOpId:opMeta.originalOpId};
+  }
   appendHistory(entries);
 }
 
@@ -601,6 +604,10 @@ function buildWeekFilter() {
 
 function historyEntryTouchesCell(entry, context) {
   if (!entry || !context || isPersonHistory(entry)) return false;
+  if (entry.releases?.some(r => r.withdrawals?.some(w => w.personId === context.personId &&
+      w.dates?.includes(context.date) && (context.overview || w.groupId === context.groupId)))) return true;
+  if (entry.releases?.some(r => r.personId === context.personId && r.dates?.includes(context.date)
+      && (context.overview || r.groupId === context.groupId))) return true;
   if ((entry.week || '') !== context.week) return false;
   if (entry.action === 'leaveSet' || entry.action === 'leaveClear') {
     const samePerson = entry.personId ? entry.personId === context.personId : entry.person === context.person;
@@ -816,7 +823,8 @@ function renderHistoryList() {
   if (wk) h = h.filter(x => (x.week || '') === wk);
   if (q) h = h.filter(x => (
     (x.user || '') + (x.person || '') + historyDisplayText(x.content, x) + (x.week || '')
-    + historyAreaLabel(x) + personCategoryLabel(x)
+    + historyAreaLabel(x) + personCategoryLabel(x) + (x.orderIds||[]).join(' ') + (x.date||'')
+    + (ACTION_LABEL[x.action]||'') + (x.releases?.length ? '释放 '+(x.releases.some(r=>r.eligible)?'补偿 ':'免补 ')+JSON.stringify(x.releases) : '')
   ).toLowerCase().includes(q));
   h = h.slice().sort((a, b) => new Date(b.ts) - new Date(a.ts));
   if (summary) {
@@ -857,7 +865,7 @@ function renderHistoryList() {
     }
 
     const via = e.action === 'move' && (e.detail?.via || '来源未记录');
-    const label = via ? '移动 · ' + via : ACTION_LABEL[e.action] || e.action || '操作';
+    const label = via ? '移动 · ' + via : (e.detail?.originalOpId ? e.detail.via+' · ' : '')+(ACTION_LABEL[e.action] || e.action || '操作');
     const cls = ACTION_LABEL[e.action] ? e.action : 'modify';
     const personAction = isPersonHistory(e);
     const personScope = personHistoryScope(e);
@@ -935,7 +943,7 @@ function renderHistoryList() {
       </div>
       ${personAction ? personDetailHtml : `<div class="hd-detail-row">
           <span class="hd-detail-label">内容</span>
-          <div class="hd-value">${contentHtml}</div>
+          <div class="hd-value">${contentHtml}${window.SchedulePointView?.history(e.releases)||''}</div>
         </div>
         <div class="hd-detail-row">
           <span class="hd-detail-label">位置</span>

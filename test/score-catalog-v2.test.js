@@ -2,11 +2,15 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const editor=require('../public/js/structured-schedule'),domain=require('../public/js/schedule-domain');
 const {performanceFields}=require('../lib/feishu-efficiency');
 const rules=editor.RULES,active=rules.filter(r=>!r.retired);
-test('seven current grades and exactly one new 4.5 SKU for each editing product',()=>{
+test('seven current grades and exactly one new 7.5 SKU for each editing product',()=>{
  assert.equal(active.length,27);assert.equal(new Set(rules.map(r=>r.id)).size,rules.length);
- assert.deepEqual(Object.fromEntries(active.map(r=>[r.grade,r.score])),{F:1.5,E:3,D:4.5,C:6,B:9,A:12,S:18});
+ assert.deepEqual(Object.fromEntries(active.map(r=>[r.grade,r.score])),{F:2.5,E:5,D:7.5,C:10,B:15,A:20,S:30});
+ for (const rule of active) {
+   assert.equal(rule.score, {F:2.5,E:5,D:7.5,C:10,B:15,A:20,S:30}[rule.grade]);
+   assert.doesNotMatch(rule.standard + rule.upgrade,/4\.5分SKU|B 档 9 分|6分档|E档3分|选6分/);
+ }
  for(const type of ['剪辑','AE动效','AI类']){
-  assert.equal(editor.selectableRules(type).filter(r=>r.score===4.5).length,1);
+  assert.equal(editor.selectableRules(type).filter(r=>r.score===7.5).length,1);
   assert.ok(editor.selectableRules(type).every(r=>!r.retired));
  }
 });
@@ -16,7 +20,7 @@ test('old immutable grade snapshots remain readable and movable; copies use curr
  assert.ok(editor.selectableRules('剪辑','rule-4').some(r=>r.id==='rule-4'));
  const state=e=>({internalPeople:[{id:'p',name:'老师'}],schedules:{'2026-12-14':{g:{['p_'+e.startDate]:[e]}}}});
  assert.doesNotThrow(()=>domain.validateTransition(state(old),state({...old,startDate:'2026-12-15',endDate:'2026-12-15'}),{rules}));
- const copy=editor.cloneForCopy(old);assert.equal(copy.items[0].ruleId,'rule-4-v2');assert.equal(copy.items[0].grade,'E');assert.equal(copy.items[0].score,3);
+ const copy=editor.cloneForCopy(old);assert.equal(copy.items[0].ruleId,'rule-4-v2');assert.equal(copy.items[0].grade,'E');assert.equal(copy.items[0].score,5);
  assert.equal(editor.normalizeEntry({items:[{ruleId:'rule-2-v2'}]}).items[0].grade,'F');
 });
 test('new half-point and F-grade rows encode into the existing Feishu performance fields',()=>{

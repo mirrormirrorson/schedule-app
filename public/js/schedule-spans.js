@@ -16,6 +16,15 @@
   return result;
  }
  function columnAt(cells,x){return cells.findIndex(cell=>{const rect=cell.closest('td').getBoundingClientRect();return x>=rect.left&&x<rect.right;});}
+ // Fit release slips into the bottom band. Only cards over their dates give up
+ // space; any extra height required by their content goes back to the other cards.
+ function fitReceipts(bands,count,height,inset,reserved,natural,leaveHeight=0){
+  const trim=bands.map(item=>item.bottomBand===count-1?
+    Math.max(...reserved.slice(item.start,item.end+1)):0);
+  const growth=Math.max(0,leaveHeight-(height*count+inset),Math.max(...reserved)-height,...bands.map((item,i)=>
+    natural[i]+trim[i]-(item.bottomBand-item.topBand+1)*height-(item.topBand===0?inset:0)));
+  return {growth,trim};
+ }
  function cellAt(table,x,y){return [...table.querySelectorAll('.ov-cell')].find(cell=>{const r=cell.closest('td').getBoundingClientRect();return x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom;})||null;}
  // The preview pane and browser can change width without a state update.
  // Re-measure only the existing rows; do not rebuild the table or bind events again.
@@ -46,14 +55,24 @@
     block.style.cssText=window.entryProjectStyle(task.entry,task.entry.note,task.group);
     items.push({block,task,start:0,end:Math.min(6,(Date.parse(task.end)-Date.parse(week))/86400000)});
    }
-   if(!items.length)continue;
-   for(const {block}of items)block.addEventListener('click',event=>{if(typeof window.selectScheduleBlock==='function')window.selectScheduleBlock(block,event);});
+   const rowPoints=window.SchedulePointView?.prepare(cells,items,state,week);
+   if(!items.length){rowPoints?.();continue;}
+   for(const {block,task}of items)block.addEventListener('click',event=>{
+    if(!block.isConnected||event.target.closest('.task-resize'))return;
+    if(typeof window.selectScheduleBlock==='function')window.selectScheduleBlock(block,event);
+    if(!task||window.ScheduleVirtualTutorial||event.ctrlKey||event.metaKey||event.shiftKey||event.detail>1)return;
+    if(event.target.closest('.structured-card-names,.structured-card-contact')&&!event.target.closest('.point-total')){
+     const clicked=cellAt(table,event.clientX,event.clientY);
+     window.ovEntryEdit?.(block,task.personId,task.date,task.group,task.index,clicked?.dataset.date);
+    }
+   });
    // Legacy notes use the original flex column: one card fills the column while
    // multiple cards share its height. Empty timeline lanes must not create gaps.
    if(items.every(item=>!item.task)){
     row.classList.add('legacy-flex-row');
     const height=Math.max(60,...cells.map(cell=>cell.scrollHeight));
     for(const cell of cells)if(!cell.classList.contains('timeoff-cell'))cell.style.height=height+'px';
+    rowPoints?.();
     continue;
    }
    const layout=lanes(items),count=Math.max(...layout.map(item=>item.lane))+1;
@@ -96,19 +115,43 @@
      }
     }
    }
+   const corners=rowPoints?.()||[];
    const bands=fillBands(layout,count);
+   const leaveWithReceipts=cells.filter(cell=>cell.classList.contains('timeoff-cell')&&cell.querySelector('.point-comp-list'));
+   const receipts=cells.map((cell,c)=>{
+    const holder=cell.querySelector('.point-comp-list');
+    if(!holder||cell.classList.contains('timeoff-cell'))return null;
+    if(items.some(item=>item.start<=c&&c<=item.end))holder.classList.add('below-task');
+    return holder;
+   });
+   if(corners.length)for(const item of bands){
+    if(item.topBand===0)item.block.classList.add('point-top-block');
+   }
    const measure=()=>{
     const bounds=cells.map(cell=>cell.getBoundingClientRect());
+    // Only the first visible band needs clearance, including on a continued order.
+    const inset=Math.max(0,...corners.map(corner=>corner.offsetHeight));
+    if(corners.length)row.style.setProperty('--corner-height',inset+'px');
     for(const item of layout){
      item.block.style.width=(bounds[item.end].right-bounds[item.start].left-8)+'px';
      item.block.style.height='auto';
     }
     const gap=3; // Match the separation between old stacked notes.
-    const height=Math.max(count===1?57:46,...layout.map(item=>item.block.scrollHeight+gap));
-    for(let lane=0;lane<count;lane++)for(const cell of cells){const slot=cell.querySelector(`[data-lane="${lane}"]`);if(slot)slot.style.height=height+'px';}
-    for(const item of bands){
-     item.block.style.top=((item.topBand-item.lane)*height)+'px';
-     item.block.style.height=((item.bottomBand-item.topBand+1)*height-gap)+'px';
+    const natural=bands.map(item=>item.block.scrollHeight+gap);
+    const height=Math.max(count===1?57:46,...bands.map((item,i)=>natural[i]-(item.topBand===0?inset:0)));
+    const reserved=receipts.map(holder=>holder?holder.offsetHeight+gap:0);
+    // A leave chip and receipts flow together. Match their combined height
+    // without reserving a receipt band on unrelated dates (lane padding: 4 + 1).
+    const leaveHeight=Math.max(0,...leaveWithReceipts.map(cell=>cell.offsetHeight-5));
+    const {growth,trim}=fitReceipts(bands,count,height,inset,reserved,natural,leaveHeight);
+    for(let lane=0;lane<count;lane++)for(const cell of cells){
+     const slot=cell.querySelector(`[data-lane="${lane}"]`);
+     if(slot)slot.style.height=(height+(lane===0?inset:0)+(lane===count-1?growth:0))+'px';
+    }
+    for(const [i,item] of bands.entries()){
+     const extra=item.topBand===0?inset:0;
+     item.block.style.top=((item.topBand-item.lane)*height-(item.lane>0?extra:0))+'px';
+     item.block.style.height=((item.bottomBand-item.topBand+1)*height-gap)+extra+(item.bottomBand===count-1?growth:0)-trim[i]+'px';
     }
    };
    measure();
@@ -119,5 +162,5 @@
    observer.observe(table);
   }
  }
- return {lanes,fillBands,columnAt,cellAt,render};
+ return {lanes,fillBands,fitReceipts,columnAt,cellAt,render};
 });

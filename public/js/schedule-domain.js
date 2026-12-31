@@ -46,6 +46,7 @@
   for(const groups of Object.values(state.schedules||{}))for(const cells of Object.values(groups||{}))if(present(cells?.[personId+'_'+day]))return true;
   return [...tasks(state).values()].some(task=>task.personId===personId&&task.start<=day&&task.end>=day);
  }
+ function pointPolicy() {return typeof module==='object'&&module.exports?require('./schedule-points'):globalThis.SchedulePoints;}
  function validateTransition(before,after,options={}){
   const rollout=typeof module==='object'&&module.exports?require('./rollout-policy'):globalThis.ScheduleRolloutPolicy;rollout?.validateTransition(before,after,options.rollout);
   for(const [week,cells]of Object.entries(after.timeOff||{}))for(const [key,value]of Object.entries(cells||{})){
@@ -82,7 +83,15 @@
      }
      if(item.productionType==='剪辑'){const asset=options.videos[item.videoId];if(asset?.initialOrderId&&next.has(asset.initialOrderId)&&(asset.initialGrade!==item.grade||Number(asset.initialPoints)!==Number(item.score)||asset.ruleId!==item.ruleId))throw Error('视频初稿评分已锁定，不能通过删除明细后重加绕过');}
     }
-    if(!task.external&&item.productionType!=='修改'&&options.rules){const rule=options.rules.find(rule=>rule.id===item.ruleId);if(!rule||rule.grade!==item.grade||Number(rule.score)!==Number(item.score))throw Error('评分须按制作内容规则计算');}
+    if(!task.external&&item.productionType!=='修改'&&options.rules){
+     const rule=options.rules.find(rule=>rule.id===item.ruleId);
+     // Existing snapshots keep their original tariff. Copying, substituting or
+     // transferring an external order cannot inherit that exception.
+     const saved=!old?.external&&old?.entry.items.find(i=>i.id===item.id);
+     const unchanged=saved&&['productionType','ruleId','videoId','grade','score','productType'].every(k=>saved[k]===item[k]);
+     const score=rule&&!rule.retired&&pointPolicy()?.applies(task.start)===false?rule.score*3/5:rule?.score;
+     if(!unchanged&&(!rule||rule.grade!==item.grade||Number(score)!==Number(item.score)))throw Error('评分须按制作内容规则计算');
+    }
     if(item.productionType!=='剪辑')continue;
     const owners=drafts.get(initialKey(task.entry,item))||[];
     const oldItem=old?.entry.items.find(candidate=>candidate.id===item.id);
@@ -108,7 +117,7 @@
    if(task.external||!(state.internalPeople||[]).some(p=>p.id===task.personId)||task.entry.schemaVersion!==2)continue;
    const {entry}=task,month=monthOfOrder(entry),base={taskId:entry.orderId,teacher:fullName(task.personName),month,start:task.start,end:task.end,projectId:entry.projectId,projectName:entry.projectName,contact:entry.contact?.name||'',department:entry.contact?.departmentPath||entry.contact?.department||'',type:entry.taskType,createdAt:entry.createdAt};
    const items=entry.taskType==='拍摄'?[entry.items[0]]:entry.items;
-   for(const item of items){const shooting=entry.taskType==='拍摄',videos=shooting?(item.shootingVideos||[item]):[item];rows.push({...base,id:entry.orderId+':'+(shooting?'shooting':item.id),videoIds:shooting?[]:videos.map(video=>video.videoId),videoNames:shooting?[]:videos.map(video=>video.videoName),quantity:shooting?(item.shootingQuantity||item.shootingVideos?.length||1):videos.length,ruleId:item.ruleId||'',grade:item.grade||'',points:entry.taskType==='修改'?0:Number(item.score||0),hours:hours(item,rules),revisions:entry.taskType==='修改'?1:0});}
+   for(const item of items){const shooting=entry.taskType==='拍摄',videos=shooting?(item.shootingVideos||[item]):[item];rows.push({...base,id:entry.orderId+':'+(shooting?'shooting':item.id),videoIds:shooting?[]:videos.map(video=>video.videoId),videoNames:shooting?[]:videos.map(video=>video.videoName),quantity:shooting?(item.shootingQuantity||item.shootingVideos?.length||1):videos.length,ruleId:item.ruleId||'',grade:item.grade||'',points:entry.taskType==='修改'&&pointPolicy()?.applies(task.start)?pointPolicy().itemPoints(item):Number(item.score||0),hours:hours(item,rules),revisions:entry.taskType==='修改'?1:0});}
   }return rows;
  }
  return {titleKey,duplicateVideoName,date,addDays,dates,range,monthOfOrder,fullName,videoKey,initialKey,shanghaiToday,pastRemovals,hours,taskHours,allocation,tasks,weekFor,occupiedOn,validateTransition,rowData,workload};

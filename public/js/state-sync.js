@@ -193,6 +193,7 @@ function writePersistentOutbox() {
   }
   localStorage.setItem(outboxStorageKey(), JSON.stringify({
     version: 1,
+    pointScaleStart: globalThis.ScheduleRolloutConfig?.pointScaleStart,
     actorId: outboxActor.id,
     groupConflict: groupSyncBlocked,
     savedAt: new Date().toISOString(),
@@ -215,6 +216,23 @@ function hasPendingSync() {
   if (retryBatch || syncInFlight || syncRequested || pendingHistoryEntries.length || inFlightHistoryEntries.length) return true;
   if (lastServerData && buildPatches(lastServerData, data).length) return true;
   return Boolean(readPersistentOutbox());
+}
+
+// The outbox sends a net diff. Two moves of one order in that diff would
+// hide the intermediate placement from the server, even with both audit rows.
+function hasUnconfirmedOrderChange(changes) {
+  if (syncRejected || window.ScheduleVirtualTutorial) return false;
+  const pending = new Set();
+  for (const row of [...inFlightHistoryEntries, ...pendingHistoryEntries]) {
+    if (Array.isArray(row.orderIds)) for (const id of row.orderIds) pending.add(id);
+  }
+  if (!pending.size) return false;
+  const byId = rows => new Map((Array.isArray(rows) ? rows : [])
+    .filter(row => row?.orderId && pending.has(row.orderId)).map(row => [row.orderId, row]));
+  return changes.some(({oldVal, newVal}) => {
+    const before = byId(oldVal), after = byId(newVal);
+    return before.size !== after.size || [...before].some(([id, entry]) => !valueEqual(entry, after.get(id)));
+  });
 }
 
 function sanitizeServerPayload(raw) {
@@ -362,12 +380,18 @@ function hasObsoleteGroupDraft(server, outbox) {
 function restoreOutboxAgainstServer(serverPayload, outbox) {
   const normalized = sanitizeServerPayload(serverPayload);
   let recoveredEdits = false;
-  if (outbox && hasObsoleteGroupDraft(normalized.state, outbox)) {
+  // A pre-upgrade draft may release a slot without the new confirmation.
+  // Archive it, preserving its actor and baseline; never silently replay it.
+  const cutoff = globalThis.ScheduleRolloutConfig?.pointScaleStart;
+  const oldPoints = outbox && cutoff && cutoff !== outbox.pointScaleStart &&
+    (outbox.retryBatch?.changes?.some(c => c.path?.[0] === 'schedules') ||
+      !valueEqual(outbox.baseState?.schedules, outbox.draftState?.schedules));
+  if (outbox && (oldPoints || hasObsoleteGroupDraft(normalized.state, outbox))) {
     // Copy first (including history and baseline). If storage is full, do not
     // clear or replace the only copy of a genuine edit.
-    const recoveryKey = outboxStorageKey() + '_group_conflict_' + (outbox.savedAt || Date.now());
+    const recoveryKey = outboxStorageKey() + (oldPoints ? '_points_upgrade_' : '_group_conflict_') + (outbox.savedAt || Date.now());
     localStorage.setItem(recoveryKey, JSON.stringify(outbox));
-    recoveredEdits = outbox.historyEntries?.length || buildPatches(outbox.baseState, outbox.draftState)
+    recoveredEdits = oldPoints || outbox.historyEntries?.length || buildPatches(outbox.baseState, outbox.draftState)
       .some(change => !['groups', 'weekGroups', 'weekGroupLocked'].includes(change.path[0]));
     clearPersistentOutbox();
     outbox = null;
@@ -519,13 +543,16 @@ const EDITABLE_ROOTS = [
   'groupColors', 'schedules', 'timeOff', 'resolutions'
 ];
 
+// Persist the server's ledger alongside the board, but never send it as an edit.
+const POINT_LEDGER_ROOTS = ['compensations', 'orderFirstSavedAt', 'orderPlacement'];
+
 function cloneValue(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
 function editableSnapshot(source) {
   const result = {};
-  EDITABLE_ROOTS.forEach(key => {
+  [...EDITABLE_ROOTS, ...POINT_LEDGER_ROOTS].forEach(key => {
     if (source && source[key] !== undefined) result[key] = cloneValue(source[key]);
   });
   return result;
@@ -581,6 +608,7 @@ function buildPatches(beforeRoot, afterRoot) {
   const after = editableSnapshot(afterRoot || {});
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   keys.forEach(key => {
+    if (!EDITABLE_ROOTS.includes(key)) return;
     walk(
       Object.prototype.hasOwnProperty.call(before, key), before[key],
       Object.prototype.hasOwnProperty.call(after, key), after[key],
@@ -692,6 +720,7 @@ async function drainSyncQueue() {
           continue;
         }
         retryBatch = {
+          pointScaleStart: globalThis.ScheduleRolloutConfig?.pointScaleStart,
           mutationId: newMutationId(), changes, historyEntries: pendingHistoryEntries.splice(0),
           actor: typeof currentUser !== 'undefined' && currentUser
             ? { id: currentUser.id, name: currentUser.name } : null
@@ -779,17 +808,22 @@ async function drainSyncQueue() {
       const unsentChanges = buildPatches(sentData, latestLocal);
       const serverState = editableSnapshot(payload.state);
       const remoteChanges = buildPatches(sentData, serverState);
+      const ledgerChanged = !valueEqual(data.compensations, serverState.compensations);
       lastServerData = cloneValue(serverState);
       if (unsentChanges.length && remoteChanges.length) {
         resolveDraft(serverState, sentData, latestLocal, pendingHistoryEntries);
       } else {
         data = unsentChanges.length ? latestLocal : cloneValue(serverState);
       }
+      for (const key of POINT_LEDGER_ROOTS) {
+        if (serverState[key] === undefined) delete data[key];
+        else data[key] = cloneValue(serverState[key]);
+      }
       serverRevision = Number(payload.state._revision || serverRevision);
       serverUpdated = Number(payload.state._updated || Date.now());
       saveLocal();
 
-      if (remoteChanges.length && !editing) renderAll();
+      if ((remoteChanges.length || ledgerChanged) && !editing) renderAll();
       if (buildPatches(serverState, data).length || pendingHistoryEntries.length) {
         syncRequested = true;
         writePersistentOutbox();
@@ -838,7 +872,7 @@ function expandScheduleUpdate(reply, baseline) {
   if (reply.from !== baseline || !(reply._revision > baseline)) return null;
   const next = editableSnapshot(lastServerData);
   for (const patch of reply.delta) {
-    if (!Array.isArray(patch?.path) || !EDITABLE_ROOTS.includes(patch.path[0])
+    if (!Array.isArray(patch?.path) || ![...EDITABLE_ROOTS, ...POINT_LEDGER_ROOTS].includes(patch.path[0])
         || patch.path.some(key => typeof key !== 'string' || !key || ['__proto__','prototype','constructor'].includes(key))
         || typeof patch.after?.exists !== 'boolean' || (patch.after.exists && !Object.hasOwn(patch.after, 'value'))) return null;
     applyPatchToData(next, patch);
