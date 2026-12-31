@@ -31,11 +31,22 @@ function source(){
 }
 function fakeService(){
   const api=new FeishuApi({appId:'mock',appSecret:'mock',request:()=>assert.fail('offline only')});
-  const records={}, puts=[];
+  const records={}, puts=[], batches=[];
+  api.batches=batches;
   api.fields=async()=>[{field_name:'需求大类',type:3,property:{options:['剪辑','拍摄','修改'].map(name=>({name}))}}];
   api.encode=async(_,fields)=>({...fields});
   api.call=async(table,path,{method='GET',body}={})=>{
     assert.ok([TABLES.performance,TABLES.videos].includes(table));
+    if(path==='records/batch_get'){
+      batches.push([table,body.record_ids.length]);
+      return {records:body.record_ids.slice().reverse().map(record_id=>({record_id,fields:records[record_id]}))};
+    }
+    if(path==='records/batch_update'){
+      for(const {record_id,fields} of body.records){
+        puts.push([record_id,fields]);Object.assign(records[record_id],fields);
+      }
+      return {records:body.records.slice().reverse()};
+    }
     const id=decodeURIComponent(path.split('/')[1]||'new');
     if(method==='GET')return {record:{record_id:id,fields:records[id]}};
     assert.ok(['POST','PUT'].includes(method));
@@ -81,6 +92,7 @@ test('原单、修改、拍摄与目录只更新核实过的分数和对应等�
   assert.equal(sync.status().pending,0);
   assert.equal(sync.status().pointBackfill.updated,3);
   assert.equal(sync.status().pointBackfill.videos.updated,1);
+  assert.deepEqual(api.batches,[[TABLES.performance,3]]);
   assert.deepEqual(Object.fromEntries(puts),{剪辑:{积分:5,等级:'E'},修改:{积分:4},
     拍摄:{积分:15},catalog:{初稿基础分:5,初稿等级:'E'}});
   assert.equal(records.剪辑.备注,'保留');
@@ -89,6 +101,23 @@ test('原单、修改、拍摄与目录只更新核实过的分数和对应等�
   sync.close();again.observe(next);await again.flush();again.close();
   assert.equal(puts.length,4);
   assert.equal(again.status().pointBackfill.pending,0);
+});
+
+test('批量写回后回执中断，逐条重新核实，不重复改分',async t=>{
+  const {api,records,puts,state,next}=fixture(t);
+  const call=api.call;
+  api.call=async(...args)=>{
+    const result=await call(...args);
+    return args[1]==='records/batch_update'?{records:[]}:result;
+  };
+  records.修改.积分=0;
+  const sync=engine(api,state);sync.observe(next);await sync.flush();sync.close();
+  assert.equal(sync.status().pending,0);
+  assert.equal(sync.status().pointBackfill.mode,'single');
+  assert.equal(sync.status().pointBackfill.unchanged,2);
+  assert.equal(sync.status().pointBackfill.protected,1);
+  assert.equal(puts.length,3);
+  assert.equal(records.修改.积分,0);
 });
 
 test('保留人工 0 分、其他人工分、被清空的基础分；目录独立检查',async t=>{
